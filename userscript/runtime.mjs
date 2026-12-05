@@ -1,0 +1,105 @@
+import { ResourceScope } from '@toolbox/src/core/resources.js';
+import { createGameAdapter } from '@toolbox/src/core/game.js';
+
+export const controls = [
+  ['牌局', [['knownHands', '明牌'], ['deckHistory', '牌堆与弃牌'], ['skillCounts', '技能次数'], ['handSort', '整牌'], ['pokerRecorder', '三国斗地主记牌'], ['peixiuAssist', '裴秀辅助'],
+    ['zhuohunAssist', '魔张飞辅助'], ['quanyuAssist', '魔孙权辅助'], ['xushaoAssist', '许劭辅助'], ['jiyuAssist', '济宇辅助']]],
+  ['大厅', [['blockSplash', '屏蔽开屏广告'], ['blockBanners', '屏蔽首页横幅'], ['blockEdict', '屏蔽全服诏令'], ['blockBroadcast', '屏蔽出货弹幕'], ['blockBadges', '屏蔽红点'], ['autoClaim', '自动领取']]],
+  ['山河图', [['shanheGeneral', '预判换将卡'], ['shanheNodes', '节点信息']]],
+  ['外观', [['unlockFifthGradeEffects', '本地解锁五阶特效']]],
+];
+
+const defaults = Object.fromEntries(controls.flatMap(([, options]) => options.map(([key]) => [key, true])));
+defaults.autoClaim = false;
+defaults.unlockFifthGradeEffects = false;
+defaults.orbPreview = true;
+const storageKey = 'sgsol-toolbox:remake-test:settings-v1';
+const noop = () => {};
+
+export function createSettings(window) {
+  const values = { ...defaults };
+  const listeners = new Set();
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(storageKey));
+    for (const key of Object.keys(values)) {
+      if (typeof saved?.[key] === 'boolean') values[key] = saved[key];
+    }
+  } catch (error) {
+    window.console.warn('[工具箱重制版] 设置读取失败', error);
+  }
+  return {
+    enabled: key => values[key] === true,
+    snapshot: () => ({ ...values }),
+    listen: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+    set(key, enabled) {
+      if (!Object.hasOwn(values, key) || typeof enabled !== 'boolean') return false;
+      if (values[key] === enabled) return true;
+      values[key] = enabled;
+      try { window.localStorage.setItem(storageKey, JSON.stringify(values)); }
+      catch (error) { window.console.warn('[工具箱重制版] 设置保存失败', error); }
+      for (const listener of listeners) {
+        try { listener(key, enabled); }
+        catch (error) { window.console.error('[工具箱重制版] 刷新设置失败', error); }
+      }
+      return true;
+    },
+  };
+}
+
+export function currentScene(window) {
+  const stage = window.Laya?.stage;
+  const visible = node => node && !node.destroyed && node.visible !== false;
+  const sceneLayer = stage?._children?.find(node => node.name === 'SceneLayer' || node.layerOrder === 2);
+  const rendered = sceneLayer?._children?.filter(visible).at(-1);
+  // The rendered scene can switch before the router updates CurrentScene.
+  if (rendered?.SceneName) return rendered;
+  const dispatcher = window.GameEventDispatcher?.I?.();
+  const listeners = dispatcher?._events?.SWITCH_SCENE;
+  for (const handler of Array.isArray(listeners) ? listeners : [listeners]) {
+    const scene = handler?.caller?.CurrentScene;
+    if (visible(scene)) return scene;
+  }
+  // Before the scene router is registered, walk the visible stage from front to back.
+  const stack = [stage];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!visible(node)) continue;
+    if (node.SceneName) return node;
+    if (Array.isArray(node._children)) stack.push(...node._children);
+  }
+  return null;
+}
+
+export function createRuntime(window, settings) {
+  const scope = new ResourceScope();
+  let classic;
+  const runtime = {
+    window, scope,
+    get classes() { return window.Laya?.ClassUtils?._classMap ?? {}; },
+    get game() { return window.GameContext; },
+    get dispatcher() { return window.GameEventDispatcher?.I?.(); },
+    fallbackServerProxy: () => (classic ??= createGameAdapter(window, scope, null, { watchScene: false })).getServerProxy(),
+    scene: () => currentScene(window),
+    enabled: settings.enabled,
+    onSettings: listener => scope.add(settings.listen(listener)),
+    cleanup: disposer => scope.add(disposer),
+    on(target, event, listener) {
+      if (typeof target?.on !== 'function' || typeof target?.off !== 'function') return noop;
+      const caller = {};
+      target.on(event, caller, listener);
+      return scope.add(() => target.off(event, caller, listener));
+    },
+    patch(target, method, wrapper) {
+      if (typeof target?.[method] !== 'function') return noop;
+      return scope.patch(target, method, wrapper);
+    },
+    dispose() { return scope.dispose() ?? []; },
+  };
+  return runtime;
+}
+
+export function gameReady(window) {
+  const classes = window.Laya?.ClassUtils?._classMap;
+  return Boolean(window.Laya?.stage && window.GameContext && window.GameEventDispatcher?.I?.()
+    && classes?.ModeScene && classes?.DailySignWindow);
+}

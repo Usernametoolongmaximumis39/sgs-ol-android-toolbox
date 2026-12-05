@@ -1,0 +1,42 @@
+# 三国杀 OL APK 注入工具
+
+在 Windows 10 或 11 x64 上完整解压工具包，打开「三国杀OL-APK修改器.exe」。运行需要 .NET Framework 4.8，制作时需要联网。输出盘至少需预留两份原包大小再加 64 MB。
+
+## 选择原包
+
+- **已有原包**　拖入窗口或点击「选择 APK」。工具会显示渠道、包名和版本。
+- **官服**　可点击「官网下载」，工具会检查包名和发行签名。
+- **4399**　使用自己从渠道取得的完整原包，或从已授权且安装原版游戏的设备拉取。
+- **从设备拉取**　从 [Android 官方 Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 下载 Windows 版，将整个 `platform-tools` 文件夹放到 EXE 同级目录。开启 USB 或无线调试后，选择对应设备和渠道。拆分安装包不能单独使用。
+
+## 制作与安装
+
+点击「生成工具箱 APK」并选择新文件名。工具会获取已发布脚本并验证来源，再用本机个人签名生成 APK。首次换签时，Android 可能要求卸载旧版。请先备份本地数据并确认账号可找回。
+
+两个渠道共用个人签名。覆盖升级需要相同包名、相同签名及相同或更高游戏版本。可在工具内备份或恢复有密码的 PFX。
+
+生成后 24 小时内安装，首次启动可使用内置的已验证脚本。超过时限且没有验证缓存时，先联网更新。登录界面提供重试或在本次会话禁用脚本的选项。
+
+## 命令行
+
+在 PowerShell 中用 `Start-Process -Wait -PassThru` 等待程序完成。输出文件必须是新路径。
+
+```text
+--inspect 原包.apk
+--build 原包.apk 输出.apk [--profile 个人签名目录]
+--official 官服原包.apk
+--adb-list [本机端口]
+--adb-pull 设备序列号 official 官服原包.apk
+--adb-pull 设备序列号 4399 渠道原包.apk
+--download-script 最新版.user.js
+```
+
+## 构建
+
+准备 Node.js 22+、PowerShell 7、Windows x64 Temurin JDK 21、[Android SDK](https://developer.android.com/tools) API 35 和 Build Tools 35，以及可运行的 [baksmali 3.x fat JAR](https://github.com/baksmali/smali/releases)。在仓库根目录运行 `npm ci`，然后执行下面的构建命令。
+
+```powershell
+./injector/build.ps1 -Jdk 'C:\path\to\jdk-21' -AndroidJar 'C:\path\to\android-35\android.jar' -BuildTools 'C:\path\to\build-tools\35.0.0' -DexTools 'C:\path\to\baksmali.jar'
+```
+
+工具 ZIP 默认生成在 `injector/out/`。

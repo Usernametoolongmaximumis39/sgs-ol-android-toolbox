@@ -1,0 +1,16 @@
+/node_modules/
+/dist/
+/injector/build/
+/injector/out/
+*.apk
+*.aab
+*.apks
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.pass
+*.log
+*.zip
+.env
+.env.*

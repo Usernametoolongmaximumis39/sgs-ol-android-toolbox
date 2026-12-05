@@ -1,0 +1,14 @@
+The game, original channel SDKs and signing private keys are not distributed in this package.
+
+Android apksig / apksigner is from the Android Open Source Project (Apache License 2.0).
+https://android.googlesource.com/platform/tools/apksig/
+
+Android smali / baksmali includes dexlib2 and third-party components.
+Project license and notices: https://github.com/google/smali
+Library jar files are distributed unmodified and retain their embedded notices.
+
+The linked OpenJDK runtime is provided by Eclipse Adoptium under GPLv2 with the Classpath Exception.
+See runtime/legal for module licenses, assembly notices and third-party attributions.
+Matching Temurin sources are available at https://github.com/adoptium/temurin21-binaries/releases
+
+The toolbox JavaScript includes third-party code. See THIRD_PARTY_NOTICES.txt and the notices in the userscript.
