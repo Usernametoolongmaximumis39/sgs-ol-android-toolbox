@@ -12,13 +12,10 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
-internal static class Acquisition {
+internal static partial class Acquisition {
     internal const string Official="com.gameabc.sgspad", Channel="com.sanguosha.sgsolly.m4399";
     const string Cdn="https://oldownload.sanguosha.com/download/";
-    internal sealed class Device {
-        public string Serial,Package,Label;
-        public override string ToString(){return Label+"  ·  "+(Package==Official?"官服":"4399")+"  ·  "+Serial;}
-    }
+
     static void Require(bool v,string msg){if(!v)throw new IOException(msg);}
     internal static string Run(string exe,string args,int seconds,bool allowFailure=false){
         using(var p=new Process {StartInfo=new ProcessStartInfo(exe,args){UseShellExecute=false,CreateNoWindow=true,
@@ -87,30 +84,7 @@ internal static class Acquisition {
             known[serial]=model.Success?model.Groups[1].Value:"安卓设备";
         }return known;
     }
-    internal static List<Device> Discover(int port,Action<string> log){
-        var known=Devices(null);var ports=new Dictionary<int,string>();
-        foreach(string manager in MuMuManagers())try{MuMuPorts(Json.DeserializeObject(Run(manager,"info -v all",5)),ports);}catch(Exception){log("MuMu 实例信息未就绪，继续检查已连接设备。");}
-        var local=new HashSet<int>(IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Select(e=>e.Port));
-        foreach(int n in new[]{7555,16384,5555,62001,21503})if(!ports.ContainsKey(n)&&local.Contains(n))ports[n]="本机模拟器";
-        if(port>0 && port<=65535)ports[port]="本机模拟器";
-        foreach(var item in ports){
-            string serial="127.0.0.1:"+item.Key;
-            if(!known.ContainsKey(serial) && !known.ContainsKey("emulator-"+(item.Key-1)))
-                try{Cmd("connect "+serial,4);}catch(IOException){log(serial+" 未连接");}
-        }
-        known=Devices(log);var apps=new List<Device>();var boots=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        // MuMu may expose 5555, 7555 and the manager's port for one VM. Prefer its named transport.
-        var named=new HashSet<string>(ports.Where(p=>p.Value.StartsWith("MuMu ")).SelectMany(p=>new[]{"127.0.0.1:"+p.Key,"emulator-"+(p.Key-1)}));
-        foreach(var dev in known.OrderByDescending(p=>named.Contains(p.Key)).ThenBy(p=>p.Key,StringComparer.Ordinal)){
-            if(LocalTransport(dev.Key)){string boot=Boot(dev.Key);if(boot!=null && !boots.Add(boot))continue;}
-            string label=dev.Value;foreach(var item in ports)if(dev.Key=="127.0.0.1:"+item.Key || dev.Key=="emulator-"+(item.Key-1))label=item.Value;
-            foreach(string pkg in new[]{Official,Channel})try{
-                string raw=Run(Adb,"-s "+Modifier.Quote(dev.Key)+" shell pm path "+pkg,8,true);
-                if(!raw.Contains("package:"))continue;
-                OnlyApk(raw);apps.Add(new Device{Serial=dev.Key,Label=label,Package=pkg});
-            }catch(IOException ex){log(dev.Key+" "+pkg+"　"+ex.Message);}
-        }return apps;
-    }
+
     internal static string OnlyApk(string raw){
         var lines=raw.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
         Require(lines.Length==1 && lines[0].StartsWith("package:",StringComparison.Ordinal),"设备中是拆分包或未安装完整游戏，无法作为独立 APK 拉取。");
@@ -167,5 +141,454 @@ internal static class Acquisition {
         try{transfer(temp);log("正在验证下载文件的渠道和发行证书…");Modifier.Engine("stock",temp,pkg,null,log);
             File.Move(temp,dest);log("已保存原包　"+dest);}
         finally{if(File.Exists(temp))File.Delete(temp);}
+    }
+}
+
+internal static partial class Acquisition
+{
+    internal sealed class Device
+    {
+        public string Serial, Package, Label, Transport;
+
+        public override string ToString()
+        {
+            return string.Format("[{0}] {1}  ·  {2}  ·  {3}",
+                Transport ?? "设备", Label, Package == Official ? "官服" : "4399", Serial);
+        }
+    }
+
+    internal sealed class ConnectedDevice
+    {
+        public string Serial, State, Model, Transport, RawLine;
+    }
+
+    internal static bool HasAdb(out string path)
+    {
+        path = Path.Combine(Modifier.Home, @"platform-tools\adb.exe");
+        return File.Exists(path);
+    }
+
+    private static bool ValidPort(int port)
+    {
+        return port >= 1 && port <= 65535;
+    }
+
+    private static bool TryPort(string value, out int port)
+    {
+        return int.TryParse(value, System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out port) && ValidPort(port);
+    }
+
+    internal static string ClassifyTransport(string serial)
+    {
+        serial = serial ?? string.Empty;
+        if (serial.StartsWith("127.0.0.1:", StringComparison.OrdinalIgnoreCase) ||
+            serial.StartsWith("localhost:", StringComparison.OrdinalIgnoreCase) ||
+            serial.StartsWith("emulator-", StringComparison.OrdinalIgnoreCase))
+            return "模拟器";
+
+        if (serial.IndexOf("_adb-tls-connect", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "无线 ADB";
+
+        Match endpoint = Regex.Match(serial,
+            @"\A(?:(?<v4>[0-9]{1,3}(?:\.[0-9]{1,3}){3})|\[(?<v6>[^\]]+)\]):(?<port>[0-9]{1,5})\z");
+
+        IPAddress address;
+        int port;
+        if (endpoint.Success && TryPort(endpoint.Groups["port"].Value, out port))
+        {
+            if (endpoint.Groups["v6"].Success &&
+                IPAddress.TryParse(endpoint.Groups["v6"].Value, out address) &&
+                address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return "无线 ADB";
+
+            if (endpoint.Groups["v4"].Success &&
+                IPAddress.TryParse(endpoint.Groups["v4"].Value, out address) &&
+                address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                !IPAddress.IsLoopback(address))
+                return "无线 ADB";
+        }
+        return "USB 真机";
+    }
+
+    internal static List<ConnectedDevice> ParseDevicesOutput(string raw)
+    {
+        List<ConnectedDevice> devices = new List<ConnectedDevice>();
+        using (StringReader reader = new StringReader(raw ?? string.Empty))
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                Match match = Regex.Match(line.Trim(),
+                    @"^(\S+)\s+(device|offline|unauthorized|recovery|sideload)(?:\s+(.*))?$");
+                if (!match.Success)
+                    continue;
+
+                string serial = match.Groups[1].Value;
+                if (!SerialOk(serial))
+                    continue;
+
+                string transport = ClassifyTransport(serial);
+                Match model = Regex.Match(match.Groups[3].Value, @"(?:^|\s)model:(\S+)");
+                devices.Add(new ConnectedDevice
+                {
+                    Serial = serial,
+                    State = match.Groups[2].Value,
+                    Transport = transport,
+                    Model = model.Success ? model.Groups[1].Value.Replace('_', ' ')
+                        : (transport == "模拟器" ? "模拟器" : "安卓设备"),
+                    RawLine = line
+                });
+            }
+        }
+        return devices;
+    }
+
+    internal static Dictionary<int, string> ParseBlueStacksPorts(string configText)
+    {
+        Dictionary<int, string> result = new Dictionary<int, string>();
+        using (StringReader reader = new StringReader(configText ?? string.Empty))
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                Match match = Regex.Match(line.Trim().TrimStart('\uFEFF'),
+                    @"^bst\.instance\.(.*?)\.status\.adb_port\s*=\s*(?:""([0-9]+)""|([0-9]+))\s*$",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                int port;
+                if (!match.Success || !TryPort(match.Groups[2].Success
+                    ? match.Groups[2].Value : match.Groups[3].Value, out port))
+                    continue;
+
+                string name = match.Groups[1].Value.Trim();
+                result[port] = name.Length == 0 ? "蓝叠模拟器" : "蓝叠模拟器 (" + name + ")";
+            }
+        }
+        return result;
+    }
+
+    private static void AddListening(Dictionary<int, string> result, HashSet<int> active,
+        string label, params int[] ports)
+    {
+        foreach (int port in ports)
+            if (active.Contains(port))
+                result[port] = label;
+    }
+
+    // mumuPorts 的生产方仅传入当前正在监听或由管理器明确报告已启动的实例。
+    internal static Dictionary<int, string> DetectEmulatorPorts(IEnumerable<int> activeTcpPorts,
+        IDictionary<int, string> mumuPorts, IDictionary<int, string> blueStacksPorts,
+        IEnumerable<string> runningProcessNames, int customPort)
+    {
+        HashSet<int> active = new HashSet<int>(activeTcpPorts ?? Enumerable.Empty<int>());
+        HashSet<string> processes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string raw in runningProcessNames ?? Enumerable.Empty<string>())
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+            string name = raw.Trim();
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                name = name.Substring(0, name.Length - 4);
+            processes.Add(name);
+        }
+
+        bool ld = processes.Overlaps(new string[]
+            { "dnplayer", "ldconsole", "Ld9BoxHeadless", "LdVBoxHeadless" });
+        Dictionary<int, string> result = new Dictionary<int, string>();
+
+        AddListening(result, active, "安卓模拟器", 6555, 24000, 26944, 53001, 54001);
+        AddListening(result, active, "WSA (Android 子系统)", 58526);
+        AddListening(result, active, "夜神模拟器", 62001, 62025, 62026, 62027, 62028, 62029);
+        AddListening(result, active, "逍遥模拟器", 21503, 21513, 21523, 21533, 21543);
+        AddListening(result, active, "MuMu 模拟器 6", 7555);
+        AddListening(result, active, "MuMu 模拟器 12", 16384, 16416, 16448, 16480, 16512, 16544);
+        AddListening(result, active, "雷电/通用模拟器", 5555, 5557, 5559, 5561, 5563, 5565, 5567, 5569);
+
+        if (processes.Contains("HD-Player"))
+            AddListening(result, active, "蓝叠模拟器", 5565, 5575, 5585, 5595);
+
+        if (ld)
+            AddListening(result, active, "雷电模拟器", 5555, 5557, 5559, 5561, 5563, 5565, 5567, 5569);
+
+        if (blueStacksPorts != null)
+            foreach (KeyValuePair<int, string> pair in blueStacksPorts)
+                if (ValidPort(pair.Key) && active.Contains(pair.Key))
+                    result[pair.Key] = string.IsNullOrWhiteSpace(pair.Value) ? "蓝叠模拟器" : pair.Value;
+
+        if (mumuPorts != null)
+            foreach (KeyValuePair<int, string> pair in mumuPorts)
+                if (ValidPort(pair.Key))
+                    result[pair.Key] = string.IsNullOrWhiteSpace(pair.Value) ? "MuMu 模拟器 12" : pair.Value;
+
+        if (ValidPort(customPort) && !result.ContainsKey(customPort))
+            result.Add(customPort, "自定义模拟器端口");
+
+        return result;
+    }
+
+    private static T ScanProbe<T>(Func<T> operation, T fallback, string description, Action<string> emit)
+    {
+        try
+        {
+            return operation();
+        }
+        catch (Exception ex)
+        {
+            if (!(ex is System.ComponentModel.Win32Exception) &&
+                !(ex is UnauthorizedAccessException) && !(ex is IOException) &&
+                !(ex is System.Security.SecurityException) && !(ex is InvalidOperationException) &&
+                !(ex is ArgumentException) && !(ex is FormatException))
+                throw;
+            emit(description + "：" + ex.Message);
+            return fallback;
+        }
+    }
+
+    private static HashSet<string> ScanProcessNames()
+    {
+        HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Process process in Process.GetProcesses())
+        {
+            using (process)
+            {
+                ScanProbe<bool>(delegate
+                {
+                    names.Add(process.ProcessName);
+                    return true;
+                }, false, "读取进程名称", delegate(string ignored) { });
+            }
+        }
+        return names;
+    }
+
+    private static void CollectMuMuInstances(object value, HashSet<int> active,
+        Dictionary<int, string> result, bool started)
+    {
+        IDictionary<string, object> entry = value as IDictionary<string, object>;
+        if (entry != null)
+        {
+            foreach (string flag in new string[] { "is_process_started", "is_android_started" })
+            {
+                object flagValue;
+                if (entry.TryGetValue(flag, out flagValue))
+                {
+                    string flagText = Convert.ToString(flagValue);
+                    started |= flagText == "1" ||
+                        string.Equals(flagText, "true", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+
+            object portValue;
+            int port;
+            if (entry.TryGetValue("adb_port", out portValue) &&
+                TryPort(Convert.ToString(portValue), out port) && (started || active.Contains(port)))
+            {
+                object nameValue;
+                string name = entry.TryGetValue("name", out nameValue) ? Convert.ToString(nameValue) : "";
+                result[port] = string.IsNullOrWhiteSpace(name) ? "MuMu 模拟器 12"
+                    : "MuMu 模拟器 12 (" + name.Trim() + ")";
+            }
+
+            foreach (object child in entry.Values)
+                CollectMuMuInstances(child, active, result, started);
+            return;
+        }
+
+        IList list = value as IList;
+        if (list != null)
+            foreach (object child in list)
+                CollectMuMuInstances(child, active, result, started);
+    }
+
+    private static Dictionary<int, string> ReadMuMuInstances(HashSet<int> active, Action<string> emit)
+    {
+        Dictionary<int, string> result = new Dictionary<int, string>();
+        List<string> managers = new List<string>();
+        ScanProbe<bool>(delegate
+        {
+            foreach (string manager in MuMuManagers())
+                if (!string.IsNullOrWhiteSpace(manager))
+                    managers.Add(manager);
+            return true;
+        }, false, "读取 MuMu 安装位置", emit);
+
+        foreach (string manager in managers.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            ScanProbe<bool>(delegate
+            {
+                string raw = Run(manager, "info -v all", 8, false).Trim().TrimStart('\uFEFF');
+                if (raw.Length > 0)
+                {
+                    JavaScriptSerializer parser = new JavaScriptSerializer();
+                    parser.MaxJsonLength = 1024 * 1024;
+                    parser.RecursionLimit = 32;
+                    CollectMuMuInstances(parser.DeserializeObject(raw), active, result, false);
+                }
+                return true;
+            }, false, "读取 MuMu 实例", emit);
+        }
+        return result;
+    }
+
+    private static Dictionary<int, string> ReadBlueStacksInstances(Action<string> emit)
+    {
+        Dictionary<int, string> result = new Dictionary<int, string>();
+        string root = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        foreach (string directory in new string[] { "BlueStacks_nxt", "BlueStacks_bgp64", "BlueStacks_cn" })
+        {
+            string path = Path.Combine(root, directory, "bluestacks.conf");
+            ScanProbe<bool>(delegate
+            {
+                if (File.Exists(path))
+                    foreach (KeyValuePair<int, string> pair in ParseBlueStacksPorts(File.ReadAllText(path)))
+                        result[pair.Key] = pair.Value;
+                return true;
+            }, false, "读取蓝叠实例配置", emit);
+        }
+        return result;
+    }
+
+    private static int LoopbackEndpoint(string serial)
+    {
+        Match match = Regex.Match(serial, @"\A(?:localhost|127\.0\.0\.1):([0-9]+)\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        int port;
+        return match.Success && TryPort(match.Groups[1].Value, out port) ? port : 0;
+    }
+
+    private static string EmulatorLabel(ConnectedDevice entry, Dictionary<int, string> ports)
+    {
+        string label;
+        return ports.TryGetValue(LoopbackEndpoint(entry.Serial), out label) ? label : entry.Model;
+    }
+
+    private static int DeviceRank(ConnectedDevice entry, Dictionary<int, string> ports)
+    {
+        if (entry.Transport == "USB 真机")
+            return 0;
+        if (entry.Transport == "模拟器" && ports.ContainsKey(LoopbackEndpoint(entry.Serial)))
+            return 1;
+        return entry.Transport == "模拟器" ? 2 : 3;
+    }
+
+    internal static List<Device> Discover(int port, Action<string> log)
+    {
+        Action<string> emit = log ?? delegate(string m) { };
+        string adb = Adb;
+        HashSet<int> active = ScanProbe<HashSet<int>>(delegate
+        {
+            return new HashSet<int>(IPGlobalProperties.GetIPGlobalProperties()
+                .GetActiveTcpListeners().Select(delegate(IPEndPoint ep) { return ep.Port; }));
+        }, new HashSet<int>(), "读取本地 TCP 监听端口", emit);
+
+        Dictionary<int, string> ports = DetectEmulatorPorts(active, ReadMuMuInstances(active, emit),
+            ReadBlueStacksInstances(emit), ScanProbe<HashSet<string>>(ScanProcessNames,
+                new HashSet<string>(), "读取模拟器进程", emit), port);
+
+        List<ConnectedDevice> before = ParseDevicesOutput(Run(adb, "devices -l", 12, false));
+        HashSet<int> connectedPorts = new HashSet<int>(before.Select(
+            delegate(ConnectedDevice entry) { return LoopbackEndpoint(entry.Serial); }));
+
+        if (ports.Count == 0)
+            emit("未检测到正在运行的本地模拟器 ADB 监听端口。");
+
+        foreach (int candidate in ports.Keys.OrderBy(delegate(int n) { return n; }))
+        {
+            string endpoint = "127.0.0.1:" + candidate.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string origin = active.Contains(candidate) ? "检测到本地模拟器端口："
+                : (candidate == port ? "检查自定义模拟器端口：" : "检查 MuMu 已启动实例端口：");
+            emit(origin + endpoint + " (" + ports[candidate] + ")");
+            if (connectedPorts.Contains(candidate))
+                continue;
+            ScanProbe<bool>(delegate
+            {
+                string response = Run(adb, "connect " + endpoint, 5, false).Trim();
+                if (response.Length > 0)
+                    emit(response);
+                return true;
+            }, false, "连接 " + endpoint, emit);
+        }
+
+        List<ConnectedDevice> all = ParseDevicesOutput(Run(adb, "devices -l", 12, false));
+        emit("ADB 设备记录：" + all.Count + " 条。");
+        foreach (ConnectedDevice entry in all)
+        {
+            string prefix = "[" + entry.Transport + "] " + entry.Serial;
+            emit(prefix + "  " + entry.State + "  " + entry.Model);
+            if (entry.State == "unauthorized")
+                emit("检测到 " + prefix + " 未授权：" + (entry.Transport == "无线 ADB"
+                    ? "请在手机的「无线调试」中确认配对后重新连接。"
+                    : "请在手机弹出的「允许 USB 调试」弹窗中点击确定。"));
+            else if (entry.State == "offline")
+                emit("检测到 " + prefix + " 离线：请重新连接设备，确认调试已开启后刷新。");
+            else if (entry.State == "recovery" || entry.State == "sideload")
+                emit(prefix + " 当前处于恢复模式，请启动到安卓系统后刷新。");
+        }
+
+        List<Device> found = new List<Device>();
+        HashSet<string> seenSerial = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<Guid> seenBoot = new HashSet<Guid>();
+        foreach (ConnectedDevice entry in all.Where(delegate(ConnectedDevice d) { return d.State == "device"; })
+            .OrderBy(delegate(ConnectedDevice d) { return DeviceRank(d, ports); })
+            .ThenBy(delegate(ConnectedDevice d) { return EmulatorLabel(d, ports); }, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(delegate(ConnectedDevice d) { return d.Serial; }, StringComparer.Ordinal))
+        {
+            if (!seenSerial.Add(entry.Serial))
+                continue;
+
+            Guid bootId = Guid.Empty;
+            if (entry.Transport == "模拟器")
+            {
+                string boot = ScanProbe<string>(delegate { return Boot(entry.Serial); },
+                    "", "读取模拟器启动标识", emit);
+                Guid.TryParse((boot ?? "").Trim(), out bootId);
+                if (bootId != Guid.Empty && seenBoot.Contains(bootId))
+                {
+                    emit("已合并同一模拟器的重复连接：" + entry.Serial);
+                    continue;
+                }
+            }
+
+            string label = EmulatorLabel(entry, ports);
+            int previous = found.Count;
+            bool probesCompleted = true;
+            foreach (string package in new string[] { Official, Channel })
+            {
+                string raw = ScanProbe<string>(delegate
+                {
+                    return Run(adb, "-s " + entry.Serial + " shell pm path " + package, 10, false);
+                }, null, "查询 " + entry.Serial + " 上的 " + package, emit);
+                if (raw == null)
+                {
+                    probesCompleted = false;
+                    continue;
+                }
+                if (!Regex.IsMatch(raw, @"(?m)^\s*package:"))
+                    continue;
+                try
+                {
+                    string apk = OnlyApk(raw);
+                    if (string.IsNullOrWhiteSpace(apk))
+                        continue;
+                }
+                catch (Exception ex)
+                {
+                    if (!(ex is IOException) && !(ex is InvalidOperationException) &&
+                        !(ex is FormatException) && !(ex is ArgumentException))
+                        throw;
+                    emit("[" + entry.Transport + "] " + label + " · " + package + "：" + ex.Message);
+                    continue;
+                }
+                found.Add(new Device { Serial = entry.Serial, Package = package,
+                    Label = label, Transport = entry.Transport });
+            }
+
+            if (found.Count == previous)
+                emit("[" + entry.Transport + "] " + label + " (" + entry.Serial + ")" +
+                    " 已连接，但未检测到三国杀OL 官服或 4399 完整安装包。");
+            if (bootId != Guid.Empty && probesCompleted)
+                seenBoot.Add(bootId);
+        }
+        return found;
     }
 }

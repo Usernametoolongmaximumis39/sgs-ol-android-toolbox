@@ -17,6 +17,10 @@
 
 生成后 24 小时内安装，首次启动可使用内置的已验证脚本。超过时限且没有验证缓存时，先联网更新。登录界面提供重试或在本次会话禁用脚本的选项。
 
+## 更新 Windows 程序
+
+锻造台启动时会在后台检查 GitHub Releases，也可点「检查程序更新」。发现新版后，点「更新至 v…」确认下载。程序会核对 GitHub 发布记录中的 SHA-256，解压到当前 Windows 用户的 `%LOCALAPPDATA%\SgsOlToolbox\ApkModifier\versions` 下，并启动新版。可从那里打开新版或更新原来的桌面快捷方式。个人签名继续使用同一份，已配置的 ADB 文件会带入新版。
+
 ## 命令行
 
 在 PowerShell 中用 `Start-Process -Wait -PassThru` 等待程序完成。输出文件必须是新路径。

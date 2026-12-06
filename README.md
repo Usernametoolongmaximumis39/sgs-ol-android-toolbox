@@ -1,10 +1,10 @@
 # 三国杀 OL 安卓工具箱
 
-适用于三国杀 OL 官服、4399 安卓客户端和网页重制版。首个正式版本为 **1.0.0**。
+适用于三国杀 OL 官服、4399 安卓客户端和网页重制版。
 
 ## 安卓
 
-1. 从 [GitHub Releases](https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/releases/latest) 下载 Windows x64 注入工具并完整解压。
+1. 从 [GitHub Releases](https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/releases/latest) 下载 Windows x64 注入工具并完整解压。打开后可在右上角检查程序更新。
 2. 打开「三国杀OL-APK修改器.exe」，选择自己取得的渠道完整原包。官服用户也可点「官网下载」。从已授权设备拉取前，请按[使用说明](injector/README.md)准备 ADB。
 3. 点「生成工具箱 APK」，输入新文件名。工具联网获取并验证发布的脚本，然后在电脑上生成并签名 APK。
 4. 将成品复制到自己的设备安装。首次换签无法覆盖，请先备份本地数据并确认账号可找回。同签名制作的新版 APK 可覆盖相同包名的旧版。请按工具显示的时限安装，超过 24 小时后首次启用脚本需要联网验证。
@@ -19,7 +19,7 @@
 
 在 Codex 中发送下面这条请求。
 
-> 使用 $skill-installer 安装 https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/tree/v1.0.0/skills/sgsol-apk-injector
+> 使用 $skill-installer 安装 https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/tree/v1.1.0/skills/sgsol-apk-injector
 
 安装后用 `$sgsol-apk-injector`，附上 APK 路径和渠道。也可将 [skills/sgsol-apk-injector](skills/sgsol-apk-injector) 目录复制到工作区的 `.agents/skills/`。
 

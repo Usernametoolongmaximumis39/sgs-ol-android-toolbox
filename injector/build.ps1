@@ -12,7 +12,8 @@ $androidApi=(Resolve-Path -LiteralPath $AndroidJar).Path
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $channel=Join-Path $root 'android'
 $web=Join-Path $root 'userscript'
-$version=(Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version
+$version=(Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).injectorVersion
+if($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$'){throw '修改器版本号必须为三段数字。'}
 $build=(New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot 'build')).FullName
 $out=(New-Item -ItemType Directory -Force $OutputDirectory).FullName
 $stage=(New-Item -ItemType Directory (Join-Path $build ('stage-'+[guid]::NewGuid().ToString('N')))).FullName
@@ -39,8 +40,14 @@ try {
     Copy-Item -LiteralPath $apkSig,$dexTools -Destination $lib
     $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     $exe='三国杀OL-APK修改器.exe'
+    $versionSource=Join-Path $stage 'AssemblyVersion.cs'
+    @"
+[assembly: System.Reflection.AssemblyVersion("$version.0")]
+[assembly: System.Reflection.AssemblyFileVersion("$version.0")]
+"@ | Set-Content -LiteralPath $versionSource -Encoding utf8
     Run $csc (@('/nologo','/codepage:65001','/target:winexe','/platform:x64','/optimize+',
-        "/out:$(Join-Path $dist $exe)",'/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Security.dll','/r:System.Web.Extensions.dll')+
+        "/out:$(Join-Path $dist $exe)",'/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Security.dll',
+        '/r:System.Web.Extensions.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll',$versionSource)+
         @(Get-ChildItem (Join-Path $PSScriptRoot 'windows/*.cs') | ForEach-Object FullName))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows/app.config') -Destination (Join-Path $dist "$exe.config")
     Run (Join-Path $Jdk 'bin/jlink.exe') @('--module-path',(Join-Path $Jdk 'jmods'),'--add-modules','java.base,java.logging,java.xml,jdk.crypto.ec,jdk.crypto.mscapi,jdk.unsupported,jdk.charsets',
