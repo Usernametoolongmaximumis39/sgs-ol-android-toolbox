@@ -15,6 +15,7 @@ internal sealed class ProgramUpdate
     private const string Repo = "Usernametoolongmaximumis39/sgs-ol-android-toolbox";
     private const string Releases = "https://github.com/" + Repo + "/releases/";
     private const string Latest = "https://api.github.com/repos/" + Repo + "/releases/latest";
+    private const string Manifest = "https://raw.githubusercontent.com/" + Repo + "/main/release/injector-update.json";
     private const string ExeName = "三国杀OL-APK修改器.exe";
     private const int MaxReleaseJson = 512 * 1024;
     private const int MaxArchive = 128 * 1024 * 1024;
@@ -58,7 +59,22 @@ internal sealed class ProgramUpdate
 
     internal static ProgramUpdate Check()
     {
-        var request = Request(Latest, "application/vnd.github+json", false);
+        try
+        {
+            return ReadRelease(Manifest, "application/json");
+        }
+        catch (WebException ex)
+        {
+            if (ex.Response != null)
+                ex.Response.Dispose();
+        }
+        catch (IOException) { }
+        return ReadRelease(Latest, "application/vnd.github+json");
+    }
+
+    private static ProgramUpdate ReadRelease(string url, string accept)
+    {
+        var request = Request(url, accept, false);
         using (var reply = (HttpWebResponse)request.GetResponse())
         using (var stream = reply.GetResponseStream())
         using (var reader = new StreamReader(stream))
@@ -69,7 +85,18 @@ internal sealed class ProgramUpdate
             int count = reader.ReadBlock(data, 0, data.Length);
             if (count == data.Length)
                 throw new IOException("GitHub 发布信息超过大小限制。");
-            return Parse(new string(data, 0, count), CurrentVersion);
+            try
+            {
+                return Parse(new string(data, 0, count), CurrentVersion);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new IOException("GitHub 发布信息格式无效。", ex);
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw new IOException("GitHub 发布信息格式无效。", ex);
+            }
         }
     }
 

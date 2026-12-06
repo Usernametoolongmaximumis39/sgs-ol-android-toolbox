@@ -19,7 +19,7 @@
 
 在 Codex 中发送下面这条请求。
 
-> 使用 $skill-installer 安装 https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/tree/v1.1.0/skills/sgsol-apk-injector
+> 使用 $skill-installer 安装 https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/tree/main/skills/sgsol-apk-injector
 
 安装后用 `$sgsol-apk-injector`，附上 APK 路径和渠道。也可将 [skills/sgsol-apk-injector](skills/sgsol-apk-injector) 目录复制到工作区的 `.agents/skills/`。
 

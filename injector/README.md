@@ -19,7 +19,7 @@
 
 ## 更新 Windows 程序
 
-锻造台启动时会在后台检查 GitHub Releases，也可点「检查程序更新」。发现新版后，点「更新至 v…」确认下载。程序会核对 GitHub 发布记录中的 SHA-256，解压到当前 Windows 用户的 `%LOCALAPPDATA%\SgsOlToolbox\ApkModifier\versions` 下，并启动新版。可从那里打开新版或更新原来的桌面快捷方式。个人签名继续使用同一份，已配置的 ADB 文件会带入新版。
+锻造台启动时会在后台检查 GitHub 更新清单，也可点「检查程序更新」。发现新版后，点「更新至 v…」确认下载。程序会核对发布清单中的 SHA-256，解压到当前 Windows 用户的 `%LOCALAPPDATA%\SgsOlToolbox\ApkModifier\versions` 下，并启动新版。可从那里打开新版或更新原来的桌面快捷方式。个人签名继续使用同一份，已配置的 ADB 文件会带入新版。
 
 ## 命令行
 
@@ -43,4 +43,4 @@
 ./injector/build.ps1 -Jdk 'C:\path\to\jdk-21' -AndroidJar 'C:\path\to\android-35\android.jar' -BuildTools 'C:\path\to\build-tools\35.0.0' -DexTools 'C:\path\to\baksmali.jar'
 ```
 
-工具 ZIP 默认生成在 `injector/out/`。
+工具 ZIP 和对应的 `injector-update.json` 默认生成在 `injector/out/`。发布时把 ZIP 上传到同版本的 GitHub Release，核对资产摘要后将对应清单发布到主分支的 `release/injector-update.json`。

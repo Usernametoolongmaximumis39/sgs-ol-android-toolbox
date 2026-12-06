@@ -78,6 +78,15 @@ try {
     $run=(New-Item -ItemType Directory -Force $run).FullName
     Get-ChildItem -LiteralPath $dist -Exclude '*.user.js' | Copy-Item -Destination $run -Recurse -Force
     [IO.File]::Copy($z,(Join-Path $out $archive),$true)
+    $update=[ordered]@{
+        tag_name="v$version"; draft=$false; prerelease=$false
+        assets=@([ordered]@{
+            name=$archive; state='uploaded'; size=(Get-Item -LiteralPath $z).Length
+            digest='sha256:'+(Get-FileHash -LiteralPath $z -Algorithm SHA256).Hash.ToLowerInvariant()
+            browser_download_url="https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/releases/download/v$version/$archive"
+        })
+    }
+    $update | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $out 'injector-update.json')
     Write-Output (Join-Path $out $archive)
 } finally {
     $resolved=(Resolve-Path -LiteralPath $stage).Path

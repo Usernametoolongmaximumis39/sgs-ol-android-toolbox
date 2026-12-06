@@ -6,7 +6,7 @@ description: 在 Windows 上协助用户用三国杀 OL 工具箱注入工具，
 
 # 制作三国杀 OL 工具箱 APK
 
-1. 确认用户选的渠道、原包和输出路径。可用 `--official` 下载官服原包。4399 使用用户从渠道取得的完整原包，或按[使用说明](https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/blob/v1.1.0/injector/README.md)从已授权的设备拉取。
+1. 确认用户选的渠道、原包和输出路径。可用 `--official` 下载官服原包。4399 使用用户从渠道取得的完整原包，或按[使用说明](https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/blob/main/injector/README.md)从已授权的设备拉取。
 2. 使用用户已有的完整 Windows x64 工具目录，或从 [GitHub Releases](https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/releases/latest) 下载并解压注入工具。APK 和签名均留在本机。输出盘至少需两份原包大小再加 64 MB。
 3. 用 `--inspect` 核对识别出的渠道、包名和版本，再用 `--build` 制作。使用默认个人签名，除非用户指定了已有签名目录。等待工具结束并核对返回码和输出文件。
 

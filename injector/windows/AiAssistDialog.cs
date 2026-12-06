@@ -11,7 +11,7 @@ using System.Windows.Forms;
 internal static class DiagnosticHelper
 {
     internal const string SkillName = "sgsol-apk-injector";
-    internal const string SkillRepoUrl = "https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/tree/v1.1.0/skills/sgsol-apk-injector";
+    internal const string SkillRepoUrl = "https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/tree/main/skills/sgsol-apk-injector";
     internal const string CodexInstallCommand = "使用 $skill-installer 安装 " + SkillRepoUrl;
     private const string LogHeading = "## 运行日志";
 
