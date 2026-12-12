@@ -5,17 +5,26 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 internal sealed class ProgramUpdate
 {
     private const string Repo = "Usernametoolongmaximumis39/sgs-ol-android-toolbox";
     private const string Releases = "https://github.com/" + Repo + "/releases/";
-    private const string Latest = "https://api.github.com/repos/" + Repo + "/releases/latest";
-    private const string Manifest = "https://raw.githubusercontent.com/" + Repo + "/main/release/injector-update.json";
+    private const string Api = "https://api.github.com/repos/" + Repo + "/";
+    private const string Latest = Api + "releases/latest";
+    private const string ContentsRoot = Api + "contents/release/";
+    private const string RawRoot = "https://raw.githubusercontent.com/" + Repo + "/main/release/";
+    private const string Contents = ContentsRoot + "injector-update.json?ref=main";
+    private const string Manifest = RawRoot + "injector-update.json";
+    private const string Fast = "https://ghfast.top/", Proxy = "https://gh-proxy.com/";
+    private const int RangeThreshold = 512 * 1024, Parts = 4;
     private const string ExeName = "三国杀OL-APK修改器.exe";
     private const int MaxReleaseJson = 512 * 1024;
     private const int MaxArchive = 128 * 1024 * 1024;
@@ -34,70 +43,159 @@ internal sealed class ProgramUpdate
 
     internal readonly Version Version;
     private readonly string assetUrl;
+    private readonly string assetApi;
     private readonly string sha256;
     private readonly long archiveSize;
 
-    private ProgramUpdate(Version version, string assetUrl, string sha256, long archiveSize)
+    private ProgramUpdate(Version version, string assetUrl, string sha256, long archiveSize, string assetApi)
     {
         Version = version;
         this.assetUrl = assetUrl;
+        this.assetApi = assetApi;
         this.sha256 = sha256;
         this.archiveSize = archiveSize;
     }
 
-    private static HttpWebRequest Request(string url, string accept, bool redirect)
+    private static string EnvironmentProxy()
+    {
+        foreach (string name in new[] { "HTTPS_PROXY", "ALL_PROXY", "HTTP_PROXY" })
+        {
+            string proxy = Environment.GetEnvironmentVariable(name);
+            if (!string.IsNullOrWhiteSpace(proxy)) return proxy.Trim();
+        }
+        return null;
+    }
+
+    // Pass Windows route information on to the Java script downloader.
+    internal static bool DirectScriptDownloads()
+    {
+        const string script = "sgsol-toolbox.user.js";
+        const string cdnPath = "/gh/" + Repo + "@main/release/" + script;
+        const string raw = RawRoot + script;
+        return Direct(raw, ContentsRoot + script + "?ref=main", "https://fastly.jsdelivr.net" + cdnPath,
+            "https://cdn.jsdelivr.net" + cdnPath, Fast + raw, Proxy + raw);
+    }
+
+    // Only add hosts and concurrent streams on a direct connection. A tunnel
+    // can report DIRECT to Windows even though it already handles GitHub.
+    internal static bool Direct(params string[] urls)
+    {
+        try
+        {
+            if (EnvironmentProxy() != null) return false;
+            foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+                if (adapter.OperationalStatus == OperationalStatus.Up &&
+                    (adapter.NetworkInterfaceType == NetworkInterfaceType.Tunnel ||
+                     adapter.NetworkInterfaceType == NetworkInterfaceType.Ppp ||
+                     Regex.IsMatch(adapter.Name + " " + adapter.Description,
+                        @"vpn|wireguard|wintun|\btun\d*\b|\btap\b|tailscale|zerotier|clash|mihomo|sing-box|netch|加速器|雷神|迅游|奇游|网易uu",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
+                    return false;
+            var proxy = WebRequest.DefaultWebProxy;
+            foreach (string url in urls)
+                if (proxy != null && !proxy.IsBypassed(new Uri(url))) return false;
+            return true;
+        }
+        catch (Exception) { return false; }
+    }
+
+    private static void ApplyProxy(HttpWebRequest request)
+    {
+        string address = EnvironmentProxy();
+        var target = request.RequestUri;
+        if (address == null || (request.Proxy != null && !request.Proxy.IsBypassed(target))) return;
+        foreach (string entry in (Environment.GetEnvironmentVariable("NO_PROXY") ?? "").Split(','))
+        {
+            string host = entry.Trim().TrimStart('.');
+            if (host == "*" || target.Host.Equals(host, StringComparison.OrdinalIgnoreCase) ||
+                target.Host.EndsWith("." + host, StringComparison.OrdinalIgnoreCase)) return;
+        }
+        Uri proxy;
+        if (!Uri.TryCreate(address.Contains("://") ? address : "http://" + address, UriKind.Absolute, out proxy) ||
+            proxy.Scheme != Uri.UriSchemeHttp)
+            throw new IOException("请在 Windows 中设置系统代理，或配置 HTTP 代理。");
+        var configured = new WebProxy(new UriBuilder(proxy.Scheme, proxy.Host, proxy.Port).Uri);
+        if (proxy.UserInfo.Length > 0)
+        {
+            string[] auth = proxy.UserInfo.Split(new[] { ':' }, 2);
+            configured.Credentials = new NetworkCredential(Uri.UnescapeDataString(auth[0]),
+                auth.Length == 2 ? Uri.UnescapeDataString(auth[1]) : "");
+        }
+        request.Proxy = configured;
+    }
+
+    private static HttpWebRequest Request(string url, string accept, int timeout)
     {
         var request = (HttpWebRequest)WebRequest.Create(url);
+        ApplyProxy(request);
         request.Accept = accept;
         request.UserAgent = "SGSOL-Apk-Injector/" + CurrentVersion.ToString(3);
-        request.Timeout = 15000;
+        request.Headers[HttpRequestHeader.CacheControl] = "no-cache";
+        request.Timeout = timeout;
         request.ReadWriteTimeout = 15000;
-        request.AllowAutoRedirect = redirect;
-        request.MaximumAutomaticRedirections = 3;
+        request.AllowAutoRedirect = false;
         return request;
+    }
+
+    private static void ReadResponse(HttpWebRequest request, CancellationToken stop, Action<HttpWebResponse> read)
+    {
+        try
+        {
+            stop.ThrowIfCancellationRequested();
+            using (stop.Register(request.Abort))
+            using (var reply = (HttpWebResponse)request.GetResponse())
+                read(reply);
+        }
+        catch (WebException ex)
+        {
+            if (ex.Response != null) ex.Response.Dispose();
+            throw new IOException("GitHub 请求失败。", ex);
+        }
+        catch (ObjectDisposedException ex)
+        {
+            if (!stop.IsCancellationRequested) throw;
+            throw new IOException("GitHub 下载超时或已取消。", ex);
+        }
+        catch (OperationCanceledException ex) { throw new IOException("GitHub 下载超时或已取消。", ex); }
     }
 
     internal static ProgramUpdate Check()
     {
-        try
-        {
-            return ReadRelease(Manifest, "application/json");
-        }
-        catch (WebException ex)
-        {
-            if (ex.Response != null)
-                ex.Response.Dispose();
-        }
-        catch (IOException) { }
-        return ReadRelease(Latest, "application/vnd.github+json");
+        return Check(Direct(Manifest, Contents, Latest), ReadRelease);
     }
 
-    private static ProgramUpdate ReadRelease(string url, string accept)
+    // Only first-party endpoints may supply the digest used to install an EXE.
+    internal static ProgramUpdate Check(bool direct, Func<string, string, int, ProgramUpdate> read)
     {
-        var request = Request(url, accept, false);
-        using (var reply = (HttpWebResponse)request.GetResponse())
-        using (var stream = reply.GetResponseStream())
-        using (var reader = new StreamReader(stream))
+        if (direct)
         {
-            if (reply.StatusCode != HttpStatusCode.OK || reply.ContentLength > MaxReleaseJson)
-                throw new IOException("GitHub 发布信息异常。");
-            var data = new char[MaxReleaseJson + 1];
-            int count = reader.ReadBlock(data, 0, data.Length);
-            if (count == data.Length)
-                throw new IOException("GitHub 发布信息超过大小限制。");
-            try
-            {
-                return Parse(new string(data, 0, count), CurrentVersion);
-            }
-            catch (ArgumentException ex)
-            {
-                throw new IOException("GitHub 发布信息格式无效。", ex);
-            }
-            catch (InvalidOperationException ex)
-            {
-                throw new IOException("GitHub 发布信息格式无效。", ex);
-            }
+            try { return read(Contents, "application/vnd.github.raw+json", 4000); }
+            catch (IOException) { }
         }
+        try { return read(Manifest, "application/json", 15000); }
+        catch (IOException) { return read(Latest, "application/vnd.github+json", 15000); }
+    }
+
+    private static ProgramUpdate ReadRelease(string url, string accept, int timeout)
+    {
+        var request = Request(url, accept, timeout);
+        string json = null;
+        using (var deadline = new CancellationTokenSource(timeout))
+            ReadResponse(request, deadline.Token, reply =>
+            {
+                if (reply.StatusCode != HttpStatusCode.OK || reply.ContentLength > MaxReleaseJson)
+                    throw new IOException("GitHub 发布信息异常。");
+                using (var reader = new StreamReader(reply.GetResponseStream()))
+                {
+                    var data = new char[MaxReleaseJson + 1];
+                    int count = reader.ReadBlock(data, 0, data.Length);
+                    if (count == data.Length) throw new IOException("GitHub 发布信息超过大小限制。");
+                    json = new string(data, 0, count);
+                }
+            });
+        try { return Parse(json, CurrentVersion); }
+        catch (ArgumentException ex) { throw new IOException("GitHub 发布信息格式无效。", ex); }
+        catch (InvalidOperationException ex) { throw new IOException("GitHub 发布信息格式无效。", ex); }
     }
 
     internal static ProgramUpdate Parse(string json, Version installed)
@@ -134,35 +232,152 @@ internal sealed class ProgramUpdate
                         NumberStyles.None, CultureInfo.InvariantCulture, out bytes) && bytes > 0 && bytes <= MaxArchive)
                 {
                     Match hash = DigestPattern.Match(digest as string ?? "");
+                    long id;
+                    string api = asset.TryGetValue("id", out value) &&
+                        long.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture),
+                            NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0
+                        ? Api + "releases/assets/" + id.ToString(CultureInfo.InvariantCulture) : null;
                     if (hash.Success)
-                        return new ProgramUpdate(newer, url, hash.Groups[1].Value, bytes);
+                        return new ProgramUpdate(newer, url, hash.Groups[1].Value, bytes, api);
                 }
                 break;
             }
         throw new IOException("GitHub 发布缺少可校验的 Windows x64 更新包。");
     }
 
-    private void Download(string destination)
+    private string TagApi { get { return Api + "releases/tags/v" + Version.ToString(3); } }
+
+    private string AssetEndpoint(Func<string, string, int, ProgramUpdate> read)
     {
-        var request = Request(assetUrl, "application/octet-stream", true);
-        // Verify the length while streaming so a partial or oversized response cannot reach extraction.
-        using (var reply = (HttpWebResponse)request.GetResponse())
-        using (var stream = reply.GetResponseStream())
-        using (var output = File.Create(destination))
+        if (assetApi != null) return assetApi;
+        // The static manifest is built before the ZIP is uploaded, so it has
+        // no asset ID. The tag lookup may add a route but never change the proof.
+        try
         {
-            if (reply.StatusCode != HttpStatusCode.OK || reply.ResponseUri.Scheme != Uri.UriSchemeHttps ||
-                (reply.ContentLength >= 0 && reply.ContentLength != archiveSize))
-                throw new IOException("GitHub 返回的更新包长度异常。");
-            var buffer = new byte[64 * 1024];
-            int count;
-            while ((count = stream.Read(buffer, 0, buffer.Length)) != 0)
+            var tag = read(TagApi, "application/vnd.github+json", 3500);
+            if (tag != null && tag.assetUrl == assetUrl && tag.archiveSize == archiveSize &&
+                string.Equals(tag.sha256, sha256, StringComparison.OrdinalIgnoreCase)) return tag.assetApi;
+        }
+        catch (IOException) { }
+        return null;
+    }
+
+    internal bool AllowedRedirect(string location)
+    {
+        if (location == assetUrl) return true;
+        Uri next;
+        return Uri.TryCreate(location, UriKind.Absolute, out next) && next.Scheme == Uri.UriSchemeHttps &&
+            next.IsDefaultPort && next.UserInfo.Length == 0 &&
+            (next.Host == "release-assets.githubusercontent.com" || next.Host == "objects.githubusercontent.com");
+    }
+
+    // Never turn a redirect, a signed URL or metadata returned by a public
+    // node into another candidate. Only the fixed release URL may be prefixed.
+    private void Transfer(string url, long first, long last, Stream output, CancellationToken cancel)
+    {
+        bool partial = first != 0 || last != archiveSize - 1;
+        int timeout = url == assetUrl ? 15000 : 5000;
+        for (int hop = 0; ; hop++)
+        {
+            var request = Request(url, "application/octet-stream", timeout);
+            request.Headers[HttpRequestHeader.AcceptEncoding] = "identity";
+            if (partial)
             {
-                if (output.Length + count > archiveSize)
-                    throw new IOException("下载的更新包超过发布大小。");
-                output.Write(buffer, 0, count);
+                request.AddRange(first, last);
+                // The framework normally queues all but two connections per group.
+                request.ConnectionGroupName = "sgsol-update-" + first;
             }
-            if (output.Length != archiveSize)
-                throw new IOException("更新包下载不完整。");
+            string location = null;
+            ReadResponse(request, cancel, reply =>
+            {
+                int code = (int)reply.StatusCode;
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+                {
+                    location = reply.Headers[HttpResponseHeader.Location];
+                    if (hop >= 3 || !AllowedRedirect(location)) throw new IOException("更新包下载地址跳转异常。");
+                    return;
+                }
+                using (var stream = reply.GetResponseStream())
+                    CopyArchive(stream, output, first, last, code, reply.ContentLength,
+                        reply.Headers[HttpResponseHeader.ContentRange], reply.ContentEncoding);
+            });
+            if (location == null) return;
+            url = location;
+        }
+    }
+
+    internal void CopyArchive(Stream input, Stream output, long first, long last, int status,
+        long length, string range, string encoding)
+    {
+        long remaining = last - first + 1;
+        bool partial = remaining != archiveSize;
+        if (status != (partial ? 206 : 200) || (length >= 0 && length != remaining) ||
+            (!string.IsNullOrEmpty(encoding) && !string.Equals(encoding, "identity", StringComparison.OrdinalIgnoreCase)) ||
+            (partial && range != "bytes " + first + "-" + last + "/" + archiveSize))
+            throw new IOException("更新包下载范围或长度异常。");
+        var buffer = new byte[64 * 1024];
+        int count;
+        while ((count = input.Read(buffer, 0, buffer.Length)) != 0)
+        {
+            if (count > remaining) throw new IOException("下载的更新包超过发布大小。");
+            output.Write(buffer, 0, count);
+            remaining -= count;
+        }
+        if (remaining != 0) throw new IOException("更新包下载不完整。");
+    }
+
+    internal delegate void TransferPart(string url, long first, long last, Stream output, CancellationToken stop);
+
+    private void DownloadFrom(string destination, string url, int streams, TransferPart transfer)
+    {
+        using (var stop = new CancellationTokenSource(url == assetUrl ? 300000 : 90000))
+        {
+            using (var file = File.Create(destination)) file.SetLength(archiveSize);
+            try
+            {
+                Parallel.For(0, streams, i =>
+                {
+                    long first = archiveSize * i / streams, last = archiveSize * (i + 1) / streams - 1;
+                    try
+                    {
+                        using (var part = new FileStream(destination, FileMode.Open, FileAccess.Write, FileShare.Write))
+                        {
+                            part.Position = first;
+                            transfer(url, first, last, part, stop.Token);
+                        }
+                    }
+                    catch { stop.Cancel(); throw; }
+                });
+            }
+            catch (AggregateException ex)
+            {
+                ex.Handle(e => e is IOException);
+                throw new IOException("GitHub 更新包下载失败。", ex);
+            }
+        }
+        using (var file = File.OpenRead(destination)) Verify(file);
+    }
+
+    internal void Download(string destination, bool direct, Func<string, string, int, ProgramUpdate> read, TransferPart transfer)
+    {
+        var urls = new List<string>();
+        if (direct)
+        {
+            string api = AssetEndpoint(read);
+            if (api != null) urls.Add(api);
+            urls.Add(Fast + assetUrl);
+            urls.Add(Proxy + assetUrl);
+        }
+        urls.Add(assetUrl);
+        foreach (string url in urls)
+        {
+            if (direct && archiveSize >= RangeThreshold)
+            {
+                try { DownloadFrom(destination, url, Parts, transfer); return; }
+                catch (IOException) { } // Ignored or inconsistent ranges: retry the same host once.
+            }
+            try { DownloadFrom(destination, url, 1, transfer); return; }
+            catch (IOException) { if (url == assetUrl) throw; }
         }
     }
 
@@ -175,7 +390,7 @@ internal sealed class ProgramUpdate
         {
             string zip = Path.Combine(staging, "update.zip");
             string unpacked = Path.Combine(staging, "unpacked");
-            Download(zip);
+            Download(zip, Direct(assetUrl, assetApi ?? TagApi, Fast + assetUrl, Proxy + assetUrl), ReadRelease, Transfer);
             Unpack(zip, unpacked);
             CopyPlatformTools(existingPlatformTools, unpacked);
             string installed = Path.Combine(versionsFolder, "v" + Version.ToString(3));
@@ -192,15 +407,20 @@ internal sealed class ProgramUpdate
         }
     }
 
-    internal void Unpack(string zip, string destination)
+    private void Verify(Stream file)
     {
-        using (var file = File.OpenRead(zip))
         using (var hash = SHA256.Create())
-        {
             if (file.Length != archiveSize ||
                 !string.Equals(BitConverter.ToString(hash.ComputeHash(file)).Replace("-", ""),
                     sha256, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("更新包 SHA-256 或长度与 GitHub 发布信息不一致。");
+    }
+
+    internal void Unpack(string zip, string destination)
+    {
+        using (var file = File.OpenRead(zip))
+        {
+            Verify(file);
             file.Position = 0;
             using (var archive = new ZipArchive(file, ZipArchiveMode.Read))
             {

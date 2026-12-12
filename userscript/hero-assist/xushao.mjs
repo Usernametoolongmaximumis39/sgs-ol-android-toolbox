@@ -40,8 +40,8 @@ function ownBoard(runtime, scene) {
   return win;
 }
 
-function nextLine(win, attempted) {
-  if (isSelecting(win)) return null;
+function availableLines(win) {
+  const lines = [];
   // An egg covers the lettering without disabling the underlying cell.
   const available = win.items.map((item, index) =>
     !!item && !item.destroyed && item.type !== 1 && !win.matchedIds.includes(index));
@@ -52,22 +52,60 @@ function nextLine(win, attempted) {
       const end = start + (chars.length - 1) * step;
       if (end >= CELLS || (step === 1 && Math.floor(start / SIDE) !== Math.floor(end / SIDE))) continue;
       const key = spell + ':' + start + ':' + end;
-      if (attempted.has(key)) continue;
       const cells = chars.map((_, i) => start + i * step);
       if (cells.every((index, i) => available[index] && win.gridSkillIdArr[index] === spell && win.WordsStr[index] === chars[i])) {
-        return { key, cells };
+        lines.push({ key, cells });
       }
     }
   }
-  return null;
+  return lines;
+}
+
+// Use the grid's own coordinate space even when the popup has been scaled.
+// A cold popup may mount its items before their dimensions are available.
+function showLines(laya, view, lines) {
+  const { win } = view;
+  const host = win.items[0]?.parent ?? win.contentSprite;
+  if (!lines.length || !host?.addChild || host.destroyed || !laya.Sprite) {
+    view.preview?.destroy();
+    view.preview = null;
+    return;
+  }
+  const paths = [];
+  for (const { cells } of lines) {
+    const first = win.items[cells[0]], last = win.items[cells[cells.length - 1]];
+    if ((first.parent && first.parent !== host) || (last.parent && last.parent !== host)) continue;
+    const vertical = cells[1] - cells[0] === SIDE;
+    const dx = vertical ? Math.min(7, first.width * .13) : first.width / 2;
+    const dy = vertical ? first.height / 2 : first.height - Math.min(6, first.height * .13);
+    const path = [first.x + dx, first.y + dy, last.x + dx, last.y + dy];
+    if (first.width > 0 && first.height > 0 && path.every(Number.isFinite)) paths.push([...path, vertical]);
+  }
+  const signature = JSON.stringify(paths);
+  if (view.preview?.parent !== host || view.preview.destroyed) {
+    view.preview?.destroy();
+    const preview = view.preview = new laya.Sprite();
+    preview.name = 'sgs-xushao-lines';
+    preview.mouseEnabled = false;
+    host.addChild(preview);
+  } else if (view.signature === signature) return;
+  const g = view.preview.graphics, edge = '#33200e', ink = '#ffdf89';
+  g.clear();
+  view.signature = signature;
+  if (!g.drawLine || !g.drawCircle || !g.drawPoly) return;
+  for (const [x, y, toX, toY, vertical] of paths) {
+    g.drawLine(x, y, toX, toY, edge, 4);
+    g.drawLine(x, y, toX, toY, ink, 2);
+    g.drawCircle(x, y, 3, ink, edge, 1);
+    g.drawPoly(toX, toY, vertical ? [-4, -4, 4, -4, 0, 5] : [-4, -4, -4, 4, 5, 0], ink, edge, 1);
+  }
 }
 
 export function createXushaoAssist(runtime, activeScene, reportError) {
   const { window } = runtime;
   // The native window allocates a fresh WordsStr for every board.
   const submissionsByBoard = new WeakMap();
-  let pending, watched, automatic = false;
-  let offStart, offEnd;
+  let pending, current;
 
   function cancel() {
     if (pending) window.clearTimeout(pending.timer);
@@ -76,21 +114,48 @@ export function createXushaoAssist(runtime, activeScene, reportError) {
 
   function clear() {
     cancel();
-    offStart?.(); offEnd?.();
-    watched = offStart = offEnd = undefined;
+    if (!current) return;
+    for (const release of current.listeners) release();
+    current.preview?.destroy();
+    current = null;
   }
 
   function watch(win) {
-    if (watched === win) return;
+    if (current?.win === win && current.words === win.WordsStr) return;
     clear();
-    watched = win;
-    offStart = runtime.patch(win, 'onItemDragStart', original => function (...args) {
-      if (!automatic) cancel();
+    const words = win.WordsStr;
+    let board = submissionsByBoard.get(words);
+    if (!board) {
+      board = { attempted: new Set(), awaiting: new Set() };
+      submissionsByBoard.set(words, board);
+    }
+    const view = current = { win, words, board, listeners: [] };
+    const patch = (name, wrap) => view.listeners.push(runtime.patch(win, name, wrap));
+    patch('onItemDragStart', original => function (...args) {
+      if (!view.automatic) cancel();
       return original.apply(this, args);
     });
-    offEnd = runtime.patch(win, 'onItemDragEnd', original => function (...args) {
+    // The game clears a completed selection before the server confirms it.
+    // A short manual drag can fit entirely between two periodic refreshes.
+    const checksSelection = typeof win.checkSelectIds === 'function';
+    if (checksSelection) patch('checkSelectIds', original => function (...args) {
+      if (view.automatic || this.WordsStr !== words) return original.apply(this, args);
+      cancel();
+      const selected = this.selectIds.slice();
       const result = original.apply(this, args);
-      if (!automatic) refresh();
+      if (this.WordsStr === words && !this.selectIds.length)
+        for (const index of selected) board.awaiting.add(index);
+      return result;
+    });
+    patch('onItemDragEnd', original => function (...args) {
+      // Some builds finish the match directly in the release handler.
+      const manual = !checksSelection && !view.automatic && this.WordsStr === words &&
+        availableLines(this).find(({ cells }) => cells.length === this.selectIds.length &&
+          cells.every((id, i) => id === this.selectIds[i]));
+      const result = original.apply(this, args);
+      if (manual && this.WordsStr === words && !this.selectIds.length)
+        for (const index of manual.cells) board.awaiting.add(index);
+      if (!view.automatic) refresh();
       return result;
     });
   }
@@ -104,43 +169,41 @@ export function createXushaoAssist(runtime, activeScene, reportError) {
     const win = ownBoard(runtime, scene);
     if (!win) { clear(); return; }
     watch(win);
-    if (isSelecting(win)) { cancel(); return; }
-    const words = win.WordsStr;
-    if (pending?.win === win && pending.words === words) return;
-    cancel();
-    let board = submissionsByBoard.get(words);
-    if (!board) {
-      board = { attempted: new Set(), awaiting: null };
-      submissionsByBoard.set(words, board);
-    }
+    const view = current, { board, words } = view;
+    const lines = availableLines(win);
+    showLines(window.Laya, view, lines);
+    if (isSelecting(win) || !lines.length) { cancel(); return; }
     // Only the native match confirmation allows the next line to start.
-    if (board.awaiting) {
-      if (!board.awaiting.every(index => win.matchedIds.includes(index))) return;
-      board.awaiting = null;
-    }
-    if (!nextLine(win, board.attempted)) return;
+    for (const index of board.awaiting) if (!win.matchedIds.includes(index)) return;
+    board.awaiting.clear();
+    if (pending || !lines.some(line => !board.attempted.has(line.key))) return;
     const timer = window.setTimeout(() => {
+      if (current !== view || pending?.timer !== timer) return;
       pending = undefined;
       try {
-        if (ownBoard(runtime, activeScene()) !== win || win.WordsStr !== words) return;
-        const line = nextLine(win, board.attempted);
+        if (ownBoard(runtime, activeScene()) !== win || win.WordsStr !== words) { clear(); return; }
+        if (isSelecting(win) || board.awaiting.size) return;
+        const line = availableLines(win).find(line => !board.attempted.has(line.key));
         if (!line) return;
         // The native mouse-up finishes the progress UI after the final match.
         board.attempted.add(line.key);
-        board.awaiting = line.cells;
-        automatic = true;
+        for (const cell of line.cells) board.awaiting.add(cell);
+        view.automatic = true;
         win.onItemDragStart(line.cells[0]);
         for (const index of line.cells.slice(1)) {
-          if (win.destroyed) break;
+          if (win.destroyed || current !== view || win.WordsStr !== words) break;
           win.onItemMouseIn(index);
         }
-        if (!win.destroyed) win.onItemDragEnd(line.cells[line.cells.length - 1]);
+        if (!win.destroyed && current === view && win.WordsStr === words) win.onItemDragEnd(line.cells[line.cells.length - 1]);
         refresh();
       } catch (error) { clear(); reportError(error); }
-      finally { automatic = false; }
+      finally { view.automatic = false; }
     }, 1000 + Math.floor(Math.random() * 2001));
-    pending = { win, words, timer };
+    pending = { timer };
   }
 
-  return { clear, update };
+  function onWindow(event) {
+    if ((event?.WindowName ?? event) === WINDOW_NAME) refresh();
+  }
+  return { clear, update, onWindow };
 }

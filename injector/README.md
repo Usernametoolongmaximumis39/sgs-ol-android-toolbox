@@ -17,6 +17,12 @@
 
 生成后 24 小时内安装，首次启动可使用内置的已验证脚本。超过时限且没有验证缓存时，先联网更新。登录界面提供重试或在本次会话禁用脚本的选项。
 
+## 下载线路
+
+注入器和新生成的安卓客户端会自动选择线路。检测到系统代理或 VPN 时优先使用 GitHub 原址，脚本下载失败后可尝试 GitHub 官方 API，不走公共节点。直连时，脚本下载可尝试 GitHub API、jsDelivr、ghfast.top 和 gh-proxy.com，失败后回到原址。支持分段的大文件从 512 KiB 起尝试四段并行，分段不完整会重试整份文件。
+
+公共节点只能收到公开文件的请求。脚本必须通过发布者签名校验。Windows 程序的更新清单只从 GitHub 官方地址读取，下载包可通过公共节点获取，安装前会核对长度和 SHA-256。已安装的安卓客户端需要用新版注入器重新生成并安装 APK，才能使用新的下载线路。
+
 ## 更新 Windows 程序
 
 锻造台启动时会在后台检查 GitHub 更新清单，也可点「检查程序更新」。发现新版后，点「更新至 v…」确认下载。程序会核对发布清单中的 SHA-256，解压到当前 Windows 用户的 `%LOCALAPPDATA%\SgsOlToolbox\ApkModifier\versions` 下，并启动新版。可从那里打开新版或更新原来的桌面快捷方式。个人签名继续使用同一份，已配置的 ADB 文件会带入新版。
@@ -42,5 +48,7 @@
 ```powershell
 ./injector/build.ps1 -Jdk 'C:\path\to\jdk-21' -AndroidJar 'C:\path\to\android-35\android.jar' -BuildTools 'C:\path\to\build-tools\35.0.0' -DexTools 'C:\path\to\baksmali.jar'
 ```
+
+默认构建将本次编译的脚本作为允许联网获取的最低版本。如果脚本还在本地测试，可加 `-UsePublishedScript`，改用仓库 `release/` 中与清单一致的正式脚本作为基准。两种构建在制作 APK 时都会联网获取并验证已签名脚本。
 
 工具 ZIP 和对应的 `injector-update.json` 默认生成在 `injector/out/`。发布时把 ZIP 上传到同版本的 GitHub Release，核对资产摘要后将对应清单发布到主分支的 `release/injector-update.json`。

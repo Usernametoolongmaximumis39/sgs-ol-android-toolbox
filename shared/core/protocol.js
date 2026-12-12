@@ -4,6 +4,7 @@ import { cardFieldNames, cardPacketWrappers } from '../shared/card-packet-fields
 // Never enumerate a native packet, its prototypes, a login model or a buffer.
 const observationFieldNames = {
   Datas: [...cardFieldNames.Datas, 'data'], error_id: [...cardFieldNames.error_id, 'errCode'],
+  isSend: [...cardFieldNames.isSend, 'is_send'], IsResume: [...cardFieldNames.IsResume, 'is_resume'],
   CastSeatID: ['CastSeatID', 'castSeatId'], ItemID: ['ItemID', 'itemId'], ItemParams: ['ItemParams', 'param'],
   Figure: ['Figure', 'figure'], IsReset: ['IsReset', 'isReset'], Players: ['Players', 'players'],
   RealModel: ['RealModel', 'realModel'], TypeID: ['TypeID', 'TypeId', 'typeID', 'typeId'], Result: ['Result', 'result'],
@@ -50,6 +51,18 @@ function smallList(value, key) {
   }
   return result;
 }
+export function packetSources(payload) {
+  const sources = [], queue = [payload], seen = new Set();
+  // At most twelve wrapper objects, never their arbitrary nested properties.
+  for (let i = 0; i < queue.length && i < 12; i++) {
+    const source = queue[i];
+    if (!source || typeof source !== 'object' || seen.has(source)) continue;
+    seen.add(source); sources.push(source);
+    for (const key of cardPacketWrappers) { const value = get(source, key); if (value && typeof value === 'object' && queue.length < 12) queue.push(value); }
+  }
+  return sources;
+}
+
 export function projectMessage(type, payload) {
   if (!isObservedMessage(type)) return null;
   if (type === 'ClientLoginRep') {
@@ -59,15 +72,12 @@ export function projectMessage(type, payload) {
   }
   const fields = schemas[type];
   if (!fields.length) return {};
-  const result = {}, sources = [], queue = [payload], seen = new Set();
-  // At most twelve wrapper objects, never their arbitrary nested properties.
-  for (let i = 0; i < queue.length && i < 12; i++) {
-    const source = queue[i];
-    if (!source || typeof source !== 'object' || seen.has(source)) continue;
-    seen.add(source); sources.push(source);
-    for (const key of cardPacketWrappers) { const value = get(source, key); if (value && typeof value === 'object' && queue.length < 12) queue.push(value); }
-  }
-  for (const key of [...fields, 'isSend']) {
+  return projectFields(type, packetSources(payload));
+}
+
+export function projectFields(type, sources) {
+  const result = {};
+  for (const key of [...schemas[type], 'isSend']) {
     const names = observationFieldNames[key] || cardFieldNames[key] || [key];
     let empty;
     outer: for (const source of sources) for (const name of names) {

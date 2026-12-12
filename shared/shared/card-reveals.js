@@ -143,18 +143,24 @@ function visibleWindowRegions(window, game, classNames, bounds = canvasBounds) {
           const y = Math.max(canvas.top, Math.min(...points.map(p => p.y)));
           const right = Math.min(canvas.left + canvas.width, Math.max(...points.map(p => p.x)));
           const bottom = Math.min(canvas.top + canvas.height, Math.max(...points.map(p => p.y)));
-          regions = regions.flatMap(r => {
-            const l = Math.max(r.x, x), t = Math.max(r.y, y), rr = Math.min(r.right, right), bb = Math.min(r.bottom, bottom);
-            if (l >= rr || t >= bb) return [r];
-            clipped = true;
-            return [{ ...r, bottom: t }, { ...r, y: bb }, { x: r.x, y: t, right: l, bottom: bb }, { x: rr, y: t, right: r.right, bottom: bb }]
-              .filter(a => a.right > a.x && a.bottom > a.y);
-          });
+          const next = excludeBox(regions, { left: x, top: y, right, bottom });
+          if (next.length !== regions.length || next.some((part, index) => part !== regions[index])) clipped = true;
+          regions = next;
         } catch { /* A native window may be closing. */ }
       }
     } else if (layer.layerOrder !== 2 && layer.LayerOrder !== 2 && Array.isArray(layer._children)) queue.push(...layer._children);
   }
   return clipped ? regions : null;
+}
+
+function excludeBox(regions, box) {
+  return regions.flatMap(r => {
+    const left = Math.max(r.x, box.left), top = Math.max(r.y, box.top);
+    const right = Math.min(r.right, box.right), bottom = Math.min(r.bottom, box.bottom);
+    if (left >= right || top >= bottom) return [r];
+    return [{ ...r, bottom: top }, { ...r, y: bottom }, { x: r.x, y: top, right: left, bottom },
+      { x: right, y: top, right: r.right, bottom }].filter(part => part.x < part.right && part.y < part.bottom);
+  });
 }
 
 function clipRegions(regions, left, top) {
@@ -175,8 +181,12 @@ export function nativeWindowClip(window, game, classNames, left, top) {
   return clipRegions(visibleWindowRegions(window, game, classNames), left, top);
 }
 
-export function revealWindowClip(window, game, bounds) {
-  const regions = visibleWindowRegions(window, game, ['CheckSeatCardWindow', 'SelectCardWindow'], bounds);
+export function revealWindowClip(window, game, bounds, handBox) {
+  let regions = visibleWindowRegions(window, game, ['CheckSeatCardWindow', 'SelectCardWindow'], bounds);
+  if (handBox) {
+    regions ??= [{ x: 0, y: 0, right: window.innerWidth, bottom: window.innerHeight }];
+    regions = excludeBox(regions, handBox);
+  }
   return clipRegions(regions, 0, 0);
 }
 
@@ -274,7 +284,14 @@ export function createSeatReveals({ window, document, game, settings }, overlay)
           if (!box.parentNode) seatLayer.append(box);
         });
       });
-      if (revealWrites.length) revealClip = revealWindowClip(window, game, bounds);
+      if (revealWrites.length) {
+        const hand = self?.cardContainer, rect = hand?.HandCardRect ?? hand?.handCardRect;
+        // During layout a partial rectangle must not inherit the size of
+        // the whole container from nativeBox's default arguments.
+        const box = hand?.cardUis?.length && rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)
+          && nativeBox(window, hand, rect.x, rect.y, rect.width, rect.height);
+        revealClip = revealWindowClip(window, game, bounds, box);
+      }
     }
     const opacity = String(revealOpacity(settings) / 100);
     if (seatLayer.style.opacity !== opacity) seatLayer.style.opacity = opacity;

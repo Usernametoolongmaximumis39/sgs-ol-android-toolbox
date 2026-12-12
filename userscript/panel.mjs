@@ -1,5 +1,5 @@
 import { rewardExclusions } from '@toolbox/src/plugins/daily-rewards/exclusions.js';
-import { controls } from './runtime.mjs';
+import { controls, revealOptions } from './runtime.mjs';
 import { mountRecords } from './records-panel.mjs';
 import { mountCloud } from './cloud-panel.mjs';
 import { mountOrbPreview } from './orb-preview.mjs';
@@ -391,6 +391,31 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
   // 1. 牌局与山河图
   const battlePane = panes.get('battle');
   const battleKeys = [];
+  const revealGroup = element('div', 'reveal-options');
+  const revealButtons = [];
+  for (const [key, title, choices, fallback] of revealOptions) {
+    const row = element('div', 'reveal-option');
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', '明牌' + title);
+    row.append(element('span', '', title));
+    const segments = element('div', 'reveal-levels');
+    for (const value of choices) {
+      const button = element('button', '', key === 'revealOpacity' ? value + '%' : String(value));
+      button.type = 'button';
+      button.setAttribute('aria-label', key === 'revealOpacity' ? '不透明度 ' + value + '%' : '每行 ' + value + ' 张');
+      button.addEventListener('click', () => settings.set(key, value));
+      revealButtons.push({ button, key, value, fallback });
+      segments.append(button);
+    }
+    row.append(segments);
+    revealGroup.append(row);
+  }
+  function refreshReveals() {
+    revealGroup.hidden = !settings.enabled('knownHands');
+    for (const { button, key, value, fallback } of revealButtons)
+      button.setAttribute('aria-pressed', String((settings.get?.(key) ?? fallback) === value));
+  }
+  refreshReveals();
   for (const groupName of ['牌局', '山河图']) {
     const rows = controlGroups.get(groupName) ?? [];
     if (!rows.length) continue;
@@ -403,6 +428,10 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
       grid.append(button);
     }
     section.append(grid);
+    if (groupName === '牌局') {
+      revealGroup.prepend(element('h2', 'section-heading', '明牌显示'));
+      section.append(revealGroup);
+    }
     battlePane.append(section);
   }
 
@@ -912,6 +941,7 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
 
   const stopListening = settings.listen((key, enabled) => {
     options.get(key)?.setAttribute('aria-checked', String(enabled));
+    if (key === 'knownHands' || key === 'revealColumns' || key === 'revealOpacity') refreshReveals();
     updateHeaderPill();
     if (key === 'orbPreview') updatePreview();
   });

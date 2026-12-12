@@ -1,5 +1,6 @@
 import { ResourceScope } from '@toolbox/src/core/resources.js';
 import { createGameAdapter } from '@toolbox/src/core/game.js';
+import { REVEAL_COLUMN_LEVELS, REVEAL_OPACITY_LEVELS } from '@toolbox/src/shared/card-reveals.js';
 
 export const controls = [
   ['牌局', [['knownHands', '明牌'], ['deckHistory', '牌堆与弃牌'], ['skillCounts', '技能次数'], ['handSort', '整牌'], ['pokerRecorder', '三国斗地主记牌'], ['peixiuAssist', '裴秀辅助'],
@@ -13,6 +14,20 @@ const defaults = Object.fromEntries(controls.flatMap(([, options]) => options.ma
 defaults.autoClaim = false;
 defaults.unlockFifthGradeEffects = false;
 defaults.orbPreview = true;
+// Preserve the remake's single scrollable row and fully opaque card faces.
+export const revealOptions = [
+  ['revealColumns', '每行张数', REVEAL_COLUMN_LEVELS, 5],
+  ['revealOpacity', '不透明度', REVEAL_OPACITY_LEVELS, 100],
+];
+const levels = new Map();
+for (const [key, , choices, value] of revealOptions) {
+  levels.set(key, choices);
+  defaults[key] = value;
+}
+function validSetting(key, value) {
+  return typeof key === 'string' && Object.hasOwn(defaults, key)
+    && (levels.has(key) ? levels.get(key).includes(value) : typeof value === 'boolean');
+}
 const storageKey = 'sgsol-toolbox:remake-test:settings-v1';
 const noop = () => {};
 
@@ -22,23 +37,24 @@ export function createSettings(window) {
   try {
     const saved = JSON.parse(window.localStorage.getItem(storageKey));
     for (const key of Object.keys(values)) {
-      if (typeof saved?.[key] === 'boolean') values[key] = saved[key];
+      if (validSetting(key, saved?.[key])) values[key] = saved[key];
     }
   } catch (error) {
     window.console.warn('[工具箱重制版] 设置读取失败', error);
   }
   return {
+    get: key => values[key],
     enabled: key => values[key] === true,
     snapshot: () => ({ ...values }),
     listen: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    set(key, enabled) {
-      if (!Object.hasOwn(values, key) || typeof enabled !== 'boolean') return false;
-      if (values[key] === enabled) return true;
-      values[key] = enabled;
+    set(key, value) {
+      if (!validSetting(key, value)) return false;
+      if (values[key] === value) return true;
+      values[key] = value;
       try { window.localStorage.setItem(storageKey, JSON.stringify(values)); }
       catch (error) { window.console.warn('[工具箱重制版] 设置保存失败', error); }
       for (const listener of listeners) {
-        try { listener(key, enabled); }
+        try { listener(key, value); }
         catch (error) { window.console.error('[工具箱重制版] 刷新设置失败', error); }
       }
       return true;
@@ -81,6 +97,7 @@ export function createRuntime(window, settings) {
     fallbackServerProxy: () => (classic ??= createGameAdapter(window, scope, null, { watchScene: false })).getServerProxy(),
     scene: () => currentScene(window),
     enabled: settings.enabled,
+    setting: settings.get,
     onSettings: listener => scope.add(settings.listen(listener)),
     cleanup: disposer => scope.add(disposer),
     on(target, event, listener) {

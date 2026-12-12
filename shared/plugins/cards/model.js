@@ -11,15 +11,19 @@ export const POSITION = Object.freeze({ bottom: 0, top: 0xff00, unknown: 0xff02 
 export const ZONE_NAMES = Object.freeze({ 0: '游戏外', 1: '牌堆', 2: '弃牌', 3: '处理区', 4: '武将标记', 5: '手牌', 6: '装备', 7: '判定', 8: '技能弹窗', 9: '洗牌', 10: '交换临时区', 11: '弃牌临时区', 12: '回收区' });
 const GLOBAL_ZONES = new Set([0, 1, 2, 3, 8, 9, 12]);
 const START_TOP_SKILLS = new Set([0xc88, 0x1b63, 0x3db, 0x3dc, 0xf3f]);
+const QIEYI = 3652;
 // Their packets require correlated, multi-step interpretation in the reference.
 // Explicit identities remain usable; hidden identities must never be invented.
-export const CONSERVATIVE_SKILLS = Object.freeze([0xe44, 0xe45, 0xe92, 0xe93, 0xd9b, 0xda0, 0xdd7, 0x30c, 0x1b68, 0x1b69, 0xe4b]);
+export const CONSERVATIVE_SKILLS = Object.freeze([QIEYI, 0xe45, 0xe92, 0xe93, 0xd9b, 0xda0, 0xdd7, 0x30c, 0x1b68, 0x1b69, 0xe4b]);
 const CONSERVATIVE = new Set(CONSERVATIVE_SKILLS);
 // Official client SkillId.ZUIFENG / OPT_SKILL_FLAG1. See docs/醉锋明牌协议核查.md.
 // Other skills also use Params for choices; they are not card observations.
 const ZUIFENG = 4025, OPT_SKILL_FLAG1 = 28;
 const QIANGZHI_PO = 3876, OPT_SEL_CARD_HAND = 3;
 const SIQI = 3543, QIAOZHI = 3544, JIELI = 3483, WENGUA = 780, YICHENG = 3440;
+const TIANHOU = 3245, TIANHOU2025 = 3903, GUANXU = 987, YASHI = 988, QUANBIAN = 7011;
+const MOVE_ONLY_SHOW = 21;
+const ZUILUN = 818, ZHUOMING = 3912, OPT_GUANXING_MOVECARD = 12;
 const YICHENG_REORDER = 29, YICHENG_ORDER_NOTICE = 9;
 const ZONGXUAN_PO = 3421, OPT_SEL_ACT = 24;
 const ZONGXUAN_SKILLS = new Set([452, ZONGXUAN_PO]);
@@ -213,6 +217,7 @@ function startTurn(state, seatId, turn) {
   state.discardTurn = [];
   state.recentCurrent = null;
   delete state.pending.siqiWindow;
+  delete state.pending.zuilun;
   delete state.pending.yicheng;
   delete state.pending.zongxuan;
   for (const key of Object.keys(state.pending)) if (key.startsWith('legacyExchange:') || key.startsWith('legacyCandidates:') || key === 'legacyYingshi') delete state.pending[key];
@@ -250,6 +255,15 @@ const yichengIds = values => validPileIds(values) && values.length <= 200;
 function canLocate(state, id, key) {
   const locations = state.cards[id]?.locations;
   return !locations || locations.includes(key) || locations.includes('?');
+}
+
+export function yichengDisplayCards(state) {
+  const window = state.pending.yicheng;
+  if (!window?.zone) return [];
+  return (window.shown ?? []).filter(id => {
+    const locations = state.cards[id]?.locations;
+    return locations?.length === 1 && locations[0] === window.zone && wasSeen(state, id);
+  });
 }
 
 function recordYichengPrompt(state, data, seq) {
@@ -308,6 +322,63 @@ function yichengReturnOrder(state, source, actor, count, supplied) {
   const matchesSource = fromHand ? order.every(id => canLocate(state, id, source.key)) :
     order.every(id => state.cards[id]?.locations?.length === 1 && state.cards[id].locations[0] === source.key);
   return matchesSource ? order : [];
+}
+
+const zuilunDisplayZone = kind => kind === 3 || kind === 8;
+
+function recordZuilunPrompt(state, data, seq) {
+  if (int(data.Type) !== 29) return;
+  const actor = validSeat(data.SrcSeatID) ? int(data.SrcSeatID) : int(data.SeatID);
+  const take = int(data.Param);
+  if (!validSeat(actor) || actor !== state.selfSeatId || take === null || take < 0 || take > 3) return;
+  const previous = state.pending.zuilun;
+  if (previous?.zone && previous.actor !== actor) return;
+  const window = state.pending.zuilun = previous?.actor === actor ? previous : { actor };
+  window.take = take;
+  const shown = data.Params;
+  if (!validPileIds(shown) || shown.length > 3 || shown.length < take || window.grid) return;
+  if (!window.zone) window.preview = shown.slice();
+  else if (window.count === shown.length && shown.every(id => canLocate(state, id, window.zone))) {
+    reveal(state, shown, window.zone, seq);
+    window.grid = [...shown, ...Array(shown.length).fill(null)];
+  }
+}
+
+function recordZuilunDrag(state, data) {
+  const window = state.pending.zuilun;
+  const skill = int(data.SpellID), values = data.Datas;
+  if (!window?.grid || window.closed || window.actor !== int(data.SeatID) || int(data.Type) !== OPT_GUANXING_MOVECARD ||
+      (skill !== ZUILUN && !(skill === 0 && window.actor === state.selfSeatId && window.take !== undefined))) return;
+  if (values?.length === 1 && values[0] === 0) { window.closed = true; return; }
+  const [from, to, index] = values || [], { grid, count } = window;
+  if (values?.length !== 3 || ![from, to, index].every(Number.isInteger) || !grid[from] || to < 0 ||
+      to >= count + (window.take ?? count) || index < 0 || index >= count) {
+    delete window.grid;
+    return;
+  }
+  const moved = grid[from], destination = grid[to];
+  grid[from] = destination;
+  if (!destination && (from < count) !== (to < count)) {
+    const end = from < count ? count : grid.length;
+    for (let i = from; i < end - 1; i++) grid[i] = grid[i + 1];
+    grid[end - 1] = null;
+  }
+  grid[to] = moved;
+}
+
+function zuilunResult(state, source, target, actor, count, supplied) {
+  const window = state.pending.zuilun;
+  if (!window?.closed || !window.grid || window.actor !== actor || window.zone !== source.key) return [];
+  const top = window.grid.slice(0, window.count).filter(Boolean);
+  const hand = window.grid.slice(window.count).filter(Boolean);
+  if (window.take !== undefined && hand.length !== window.take) return [];
+  const chosen = target.kind === 1 ? top : hand;
+  if (chosen.length !== count || !supplied.every(id => chosen.includes(id))) return [];
+  const stillAvailable = chosen.every(id => {
+    const locations = state.cards[id]?.locations;
+    return locations?.length === 1 && locations[0] === source.key;
+  });
+  return stillAvailable ? chosen : [];
 }
 
 function recordZongxuanCandidates(state, skill, actor, ids, seq) {
@@ -408,6 +479,22 @@ function inferIds(state, payload, source, count, position, wholeZone, conservati
   return [];
 }
 
+function confirmQiaozhiGain(state, source, actor, discarded, seq) {
+  const gain = state.moves.at(-1);
+  const hand = zoneKey(5, actor);
+  if (!validSeat(actor) || source.count !== 1 || source.order.length !== 2 || !source.order.includes(discarded) ||
+      gain?.skill !== QIAOZHI || gain.from !== source.key || gain.to !== hand || gain.count !== 1 || gain.ids.length) return;
+  // Both face-up cards left the same selection window, one for hand and one for discard.
+  const shown = source.order.map(id => state.cards[id]);
+  if (!shown.every(item => item?.seen && item.locations.length === 2 &&
+      item.locations.includes(source.key) && item.locations.includes(hand))) return;
+  const gained = shown.find(item => item.id !== discarded).id;
+  locate(state, gained, hand, seq, ZONE_NAMES[source.kind]);
+  addOrder(state.zones[hand], [gained], 1, POSITION.unknown);
+  source.order = source.order.filter(id => id !== gained);
+  gain.ids = [gained];
+}
+
 function move(state, data, seq) {
   const count = int(data.CardCount);
   if (count === null || count < 0 || count > 2000) {
@@ -423,10 +510,38 @@ function move(state, data, seq) {
   const to = zoneKey(data.ToZone, data.ToID, data.ToZoneParam);
   const source = zone(state, from), target = zone(state, to);
   const skill = Number(data.SpellID) || 0, moveType = int(data.MoveType);
+  const zuilunLift = skill === ZUILUN && source.kind === 1 && zuilunDisplayZone(target.kind) && count <= 3;
+  const zuilunReturn = skill === ZUILUN && zuilunDisplayZone(source.kind) && target.kind === 1;
+  const zuilunTake = skill === ZUILUN && zuilunDisplayZone(source.kind) && target.kind === 5 && target.seatId === int(data.SrcSeatID);
+  const siqiPublicDiscard = target.kind === 2 &&
+    (source.key === state.pending.siqiWindow?.zone || skill === SIQI && [3, 8].includes(source.kind));
   const zongxuan = ZONGXUAN_SKILLS.has(skill) && source.kind === 2;
   const zongxuanReturn = zongxuan && target.kind === 1;
   const zhenhuanReturn = skill === ZHENHUAN && target.kind === 1 && [2, 3, 8, 10].includes(source.kind);
   if ((zongxuanReturn || zhenhuanReturn) && moveType === 21) return; // Mode_Only_Show
+  const qieyi = skill === QIEYI;
+  // Qieyi uses the native display-only move to show the top two, then one at a
+  // time. The packet can use zero as the position even though the skill says top.
+  if (qieyi && source.kind === 1 && (moveType === 21 || from === to && moveType === 6)) {
+    const ids = data.CardIDs;
+    if (count <= 2 && validPileIds(ids) && ids.length === count) observePilePrefix(state, source, 'top', ids, seq);
+    return;
+  }
+  const qieyiTopTake = qieyi && source.kind === 1 && count === 1 && (target.kind === 3 ||
+    target.kind === 5 && target.seatId === int(data.SrcSeatID) && [8, 15, 18].includes(moveType));
+  const qieyiTopReturn = qieyi && [5, 6].includes(source.kind) && source.seatId === int(data.SrcSeatID) &&
+    target.kind === 1 && count === 1;
+  const exchangePileShow = source.kind === 1 && (moveType === MOVE_ONLY_SHOW && [YICHENG, GUANXU].includes(skill) ||
+    skill === YICHENG && from === to && moveType === 6);
+  if (exchangePileShow || zuilunLift && moveType === MOVE_ONLY_SHOW) {
+    // The native client keeps the pile size for Mode_Only_Show even when ToZone names a display area.
+    const ids = data.CardIDs;
+    if (count <= 200 && validPileIds(ids) && ids.length === count && ids.every(id => canLocate(state, id, from))) {
+      if (skill === YICHENG || skill === ZUILUN) observePilePrefix(state, source, 'top', ids, seq);
+      else reveal(state, ids, from, seq); // GuanXu's ordered row comes from the selection prompt.
+    }
+    return;
+  }
   if (state.deckRemaining !== null && from !== to) {
     if (source.kind === 1) state.deckRemaining = Math.max(0, state.deckRemaining - count);
     if (target.kind === 1) state.deckRemaining += count;
@@ -438,38 +553,54 @@ function move(state, data, seq) {
   if (legacy.position !== undefined) position = legacy.position;
   if (legacy.destination !== undefined) destination = legacy.destination;
   // Both skills specify the top. The native decoder can default a missing position to zero.
-  if (zongxuanReturn || zhenhuanReturn) destination = POSITION.top;
+  if (zongxuanReturn || zhenhuanReturn || zuilunReturn) destination = POSITION.top;
   if (legacy.hiddenCreation) supplied = [];
   if (zongxuan && !validPileIds(supplied)) supplied = [];
+  if (skill === QIAOZHI && !validPileIds(data.CardIDs)) supplied = [];
+  if (skill === ZUILUN || skill === ZHUOMING) supplied = supplied.filter(id => id < 0xffff);
+  if (skill === SIQI || siqiPublicDiscard) supplied = supplied.filter(id => id < 0xffff);
   if (zhenhuanReturn && !validPileIds(data.CardIDs)) supplied = [];
+  if (qieyiTopTake || qieyiTopReturn) {
+    if (!validPileIds(data.CardIDs)) supplied = [];
+    if (qieyiTopTake) position = POSITION.top;
+    else destination = POSITION.top;
+  }
   if (skill === 0x2c9 && Number(data.MoveType) === 0x15 && Array.isArray(data.CardIDs) && count === data.CardIDs.length - 2) {
     const raw = data.CardIDs.slice(1);
     raw.splice(Number(data.CardIDs[0]), 1);
     supplied = cardIds(raw);
   }
-  if (supplied.length && supplied.length !== count) {
+  if (supplied.length > count || supplied.length && supplied.length < count && !siqiPublicDiscard) {
     note(state, 'partial-card-ids', '移牌数量与公开牌号不一致，按未知移动记录', seq);
     supplied = [];
   }
-  const side = skill === SIQI ? 'bottom' : skill === QIAOZHI || skill === YICHENG ? 'top' : null;
+  const side = skill === SIQI ? 'bottom' : [QIAOZHI, YICHENG, TIANHOU, ZUILUN].includes(skill) ? 'top' : null;
   const yichengLift = skill === YICHENG && source.kind === 1 && yichengDisplayZone(target.kind) && count <= 200;
-  const showFromPile = yichengLift || side && source.kind === 1 && count <= (skill === SIQI ? 3 : 2) &&
+  if (yichengLift && !yichengIds(data.CardIDs)) supplied = [];
+  const showFromPile = yichengLift || zuilunLift || side && source.kind === 1 && count <= (skill === SIQI ? 3 : 2) &&
     (target.kind === 8 || target.kind === 3 && (moveType === 6 || moveType === 15 && count > 1));
-  if (side && from === to && source.kind === 1 && (moveType === 6 || moveType === 21)) {
+  if (side && from === to && source.kind === 1 && (moveType === 6 || moveType === 21 || skill === TIANHOU && count === 1)) {
     if (supplied.length === count && validPileIds(data.CardIDs)) {
-      if (position === POSITION.unknown || position === POSITION[side]) observePilePrefix(state, source, side, supplied, seq);
+      if (position === POSITION.unknown || position === POSITION[side] || skill === TIANHOU || skill === ZUILUN) observePilePrefix(state, source, side, supplied, seq);
       else reveal(state, supplied, from, seq);
     }
     return;
   }
-  if (showFromPile && position === POSITION.unknown) position = POSITION[side];
+  if (yichengLift || zuilunLift) position = POSITION.top;
+  else if (showFromPile && position === POSITION.unknown) position = POSITION[side];
+  if (skill === ZHUOMING && source.kind === 1 && target.kind === 5 && moveType === 1) position = POSITION.top;
+  if (zuilunLift && !supplied.length) {
+    const preview = state.pending.zuilun;
+    if (!preview?.zone && preview?.actor === int(data.SrcSeatID) && preview.preview?.length === count &&
+        preview.preview.every(id => canLocate(state, id, from))) observePilePrefix(state, source, 'top', preview.preview, seq);
+  }
   const siqiDeal = skill === SIQI && source.kind === 1 && target.kind === 5 && moveType === 1;
   if (siqiDeal && position === POSITION.unknown) position = POSITION.top;
   const siqiDiscard = skill === SIQI && source.kind === 2 && target.kind === 1;
   if (siqiDiscard && destination === POSITION.unknown) destination = POSITION.bottom;
   const siqiBatchReturn = skill === SIQI && source.kind !== 1 && target.kind === 1 && destination === POSITION.bottom && count > 1;
   const yichengReturn = skill === YICHENG && target.kind === 1 && (source.kind === 5 || yichengDisplayZone(source.kind));
-  if (yichengReturn && destination === POSITION.unknown) destination = POSITION.top;
+  if (yichengReturn) destination = POSITION.top;
   if (source.kind === 1 && position === POSITION.unknown) {
     if (START_TOP_SKILLS.has(skill) || Number(data.MoveType) === 13 && count === 1 || skill === 0x31b && target.kind === 4 && count === 1) position = POSITION.top;
     if (skill === 0xec0 && target.kind === 10 && count === 3 || skill === 0xc1d && target.kind === 5 && count === 1) position = POSITION.bottom;
@@ -478,7 +609,11 @@ function move(state, data, seq) {
   const orderedSiqi = skill === SIQI && (source.kind === 1 && position === POSITION.bottom ||
     siqiDeal && position === POSITION.top && validSeat(data.SrcSeatID) && int(data.SrcSeatID) === target.seatId ||
     target.kind === 1 && destination === POSITION.bottom && count === 1 || siqiBatchReturn);
-  const conservative = CONSERVATIVE.has(skill) && !orderedSiqi && !orderedWenguaMove(data);
+  const orderedJieliMove = skill === JIELI && (
+    source.kind === 1 && target.kind === 10 && position === POSITION.top ||
+    source.kind === 10 && target.kind === 1 && destination === POSITION.top
+  );
+  const conservative = CONSERVATIVE.has(skill) && !orderedSiqi && !siqiPublicDiscard && !orderedWenguaMove(data) && !orderedJieliMove && !qieyiTopTake && !qieyiTopReturn;
   if (conservative && !supplied.length && !legacy.ids?.length) {
     note(state, `skill:${skill}`, `技能 ${skill} 的隐藏移牌仅保留可能归属`, seq);
     // A top deal with an unconfirmed recipient still leaves the bottom intact.
@@ -527,27 +662,42 @@ function move(state, data, seq) {
   const wholeZone = previousCount === count && (source.kind !== 5 || (source.countExact ?? state.historyComplete));
   const actor = int(data.SrcSeatID);
   const yichengTopReturn = yichengReturn && destination === POSITION.top;
-  const returnOrder = yichengTopReturn ? yichengReturnOrder(state, source, actor, count, supplied) : [];
+  const returnOrder = yichengTopReturn ? yichengReturnOrder(state, source, actor, count, supplied) :
+    zuilunReturn || zuilunTake ? zuilunResult(state, source, target, actor, count, supplied) : [];
   // Membership in a zone does not establish the placement order of a hidden batch.
-  const unorderedReturn = siqiBatchReturn || yichengTopReturn && count > 1;
-  const ids = legacy.hiddenCreation ? [] : returnOrder.length ? returnOrder : supplied.length === count ? supplied :
-    legacy.ids?.length === count ? legacy.ids : inferIds(state, data, source, count, position, wholeZone, conservative || unorderedReturn);
+  const unorderedReturn = siqiBatchReturn || (yichengTopReturn || zuilunReturn) && count > 1;
+  let discardIds = supplied;
+  if (siqiPublicDiscard && wholeZone && supplied.length < count) {
+    // All remaining face-up cards leave this zone, even when the packet omits their IDs.
+    const confirmed = source.order.filter(id => {
+      const item = state.cards[id];
+      return item?.seen && item.locations.length === 1 && item.locations[0] === from;
+    });
+    const merged = [...new Set([...confirmed, ...supplied])];
+    if (merged.length <= count) discardIds = merged;
+  }
+  const ids = legacy.hiddenCreation ? [] : returnOrder.length ? returnOrder : discardIds.length === count ? discardIds :
+    legacy.ids?.length === count ? legacy.ids : inferIds(state, data, source, count, position, wholeZone, conservative || unorderedReturn || siqiPublicDiscard);
+  if (siqiPublicDiscard && ids.length !== count) note(state, 'partial-card-ids', '思泣弃牌仅记录已确认的牌号', seq);
   // Even a partially known prefix establishes where its known cards went.
   // Keep moves.ids empty unless the entire transfer was identified.
   const lifted = !ids.length && showFromPile && position === POSITION[side] ? source[side].slice(0, count).filter(id => id > 0) : [];
-  const known = lifted.length ? lifted : ids;
+  const known = ids.length === count ? ids : siqiPublicDiscard ? discardIds : lifted;
   if (previousCount < count && source.kind !== 0 && source.kind !== 12) {
     if (source.kind === 5) source.countExact = false;
     state.historyComplete = false;
     state.deckRemaining = null;
     note(state, 'zone-underflow', '记录开始较晚或有缺失事件，部分牌区不完整', seq);
   }
+  if (skill === QIAOZHI && source.kind === 8 && target.kind === 2 && count === 1 && supplied.length === 1) {
+    confirmQiaozhiGain(state, source, actor, supplied[0], seq);
+  }
   source.count = Math.max(0, source.count - count);
   removeOrder(source, known, count, position, side && position === POSITION.unknown && supplied.length === count);
   if (zhenhuanReturn && wholeZone) source.order = [];
   if (ids.length !== count) {
     const remainingEdges = source.kind === 1 ? new Set([...source.top, ...source.bottom]) : null;
-    for (const id of lifted) locate(state, id, to, seq, null, false);
+    for (const id of known) locate(state, id, to, seq, null, supplied.includes(id));
     for (const item of Object.values(state.cards)) {
       if (remainingEdges?.has(item.id) || !item.locations.includes(from)) continue;
       const locations = wholeZone ? item.locations.filter(key => key !== from) : item.locations;
@@ -563,33 +713,68 @@ function move(state, data, seq) {
   // The confirmed placement list is last-in-first-out at the deck edge.
   const guanxingReturn = source.kind === 8 && target.kind === 1 && GUANXING_SKILLS.has(skill) &&
     (destination === POSITION.top || destination === POSITION.bottom);
-  const reversePlacement = (guanxingReturn || zongxuanReturn) && supplied.length === count && count > 1;
+  const lifoTopReturn = target.kind === 1 && destination === POSITION.top && (
+    zongxuanReturn ||
+    yichengTopReturn && !returnOrder.length ||
+    [JIELI, TIANHOU2025, GUANXU, YASHI, QUANBIAN].includes(skill) && [8, 10].includes(source.kind)
+  );
+  const reversePlacement = (guanxingReturn || lifoTopReturn) && supplied.length === count && count > 1;
   const placed = reversePlacement ? known.slice().reverse() : known;
   const hiddenZongxuanOrder = zongxuanReturn && supplied.length !== count && count > 1;
   // ZhenHuan's native choice orders suits or types. Neither a list of moved
   // cards nor enumeration of the entire discard pile proves their draw order.
   const zhenhuanBatch = zhenhuanReturn && count > 1;
   addOrder(target, placed, count, destination, hiddenZongxuanOrder || zhenhuanBatch ? [] : placed);
-  if (zhenhuanReturn && !target.top.some(id => id > 0)) target.top = [];
+  const collapseEmptyTop = zhenhuanReturn ||
+    yichengTopReturn && !ids.length ||
+    [JIELI, TIANHOU2025].includes(skill) && source.kind === 10 && target.kind === 1 && !ids.length && count > 1;
+  if (collapseEmptyTop && !target.top.some(id => id > 0)) target.top = [];
   // With no identifiable card behind an unordered batch, the count suffices.
   if (siqiBatchReturn && !ids.length && !target.bottom.some(id => id > 0)) target.bottom = [];
   if (from !== to && (state.pending.siqiWindow || skill === SIQI && showFromPile)) {
     trackSiqiWindow(state, from, to, count, int(data.SrcSeatID), skill === SIQI && showFromPile && position === POSITION.bottom);
   }
+  const zuilun = state.pending.zuilun;
+  if (zuilunLift && validSeat(actor)) {
+    state.pending.zuilun = { actor, zone: to, count, take: zuilun?.actor === actor && !zuilun.zone ? zuilun.take : undefined,
+      ...(ids.length === count && { grid: [...ids, ...Array(count).fill(null)] }) };
+  } else if (zuilun && (zuilun.zone === from && (!(zuilunTake || zuilunReturn) || source.count === 0) ||
+      !zuilun.zone && (source.kind === 1 || target.kind === 1))) {
+    delete state.pending.zuilun;
+  }
   const yicheng = state.pending.yicheng;
   if (yichengLift && position === POSITION.top && validSeat(actor)) {
     const sameWindow = yicheng?.actor === actor && yicheng.type === OPT_SKILL_FLAG1 && (!yicheng.zone || yicheng.zone === to);
+    const prevShown = sameWindow && yicheng.shown?.length ? yicheng.shown : [];
+    const totalCount = (sameWindow ? yicheng.count ?? 0 : 0) + count;
+    const shown = prevShown.length === totalCount ? prevShown :
+      [...new Set([...prevShown, ...known])];
     state.pending.yicheng = { ...(sameWindow ? yicheng : {}), actor, type: OPT_SKILL_FLAG1, zone: to,
-      count: (sameWindow ? yicheng.count ?? 0 : 0) + count };
-  } else if (yichengReturn && yicheng?.actor === actor && (source.key === yicheng.zone || source.kind === 5)) {
+      count: totalCount, ...(shown.length ? { shown } : {}) };
+  } else if (yichengReturn && yicheng?.actor === actor && (source.key === yicheng.zone || source.kind === 5 && source.seatId === actor)) {
     delete state.pending.yicheng;
+  } else if (skill === YICHENG && yicheng?.actor === actor && yicheng.type === OPT_SKILL_FLAG1 && yicheng.zone) {
+    if (source.key === yicheng.zone && target.kind === 5 && target.seatId === actor) {
+      yicheng.swapOut = ids.length === count ? [...(yicheng.swapOut || []), ...ids] : null;
+    } else if (source.kind === 5 && source.seatId === actor && target.key === yicheng.zone) {
+      yicheng.swapIn = ids.length === count ? [...(yicheng.swapIn || []), ...ids] : null;
+    }
+    if (yicheng.swapOut?.length === 1 && yicheng.swapIn?.length === 1 && yicheng.shown?.length) {
+      const slot = yicheng.shown.indexOf(yicheng.swapOut[0]);
+      if (slot >= 0 && !yicheng.shown.includes(yicheng.swapIn[0])) {
+        yicheng.shown = yicheng.shown.slice();
+        yicheng.shown[slot] = yicheng.swapIn[0];
+      }
+      delete yicheng.swapOut;
+      delete yicheng.swapIn;
+    }
   }
   // A complete departure also eliminates cards whose identities were only possible here.
   if (source.kind === 5 && wholeZone) reveal(state, [], from, seq, 0, true);
   if (source.kind === 2 || target.kind === 2) delete state.pending.zongxuan;
   legacyAfterMove(state, data, seq, ids, legacyHelpers);
   if (source.kind === 2) state.discardTurn = zhenhuanReturn && wholeZone ? [] : state.discardTurn.filter(id => !ids.includes(id));
-  if (target.kind === 2) state.discardTurn = [...state.discardTurn.filter(id => !ids.includes(id)), ...ids];
+  if (target.kind === 2) state.discardTurn = [...state.discardTurn.filter(id => !known.includes(id)), ...known];
   if (Number(data.MoveType) === 2 && [5, 6].includes(source.kind)) recent(state, source.seatId, ids, false);
   state.moves.push({ seq, from, to, count, ids, skill });
   if (state.moves.length > 40) state.moves.shift();
@@ -688,12 +873,14 @@ function revealSkillPile(state, data, seq) {
         values.length !== 2 + pileCount + handCount) return;
     ids = values.slice(2, 2 + pileCount); side = 'top';
     if (!validPileIds(ids)) return;
+    const actor = int(data.SrcSeatID);
+    if (validSeat(actor) && !state.pending[`legacyExchange:${JIELI}:${actor}`]) {
+      state.pending[`legacyExchange:${JIELI}:${actor}`] = {
+        skill: JIELI, turn: state.turn, target: int(data.TargetSeatID), pile: ids.slice(), topPile: ids.slice(), hand: [], seq,
+      };
+    }
   } else return;
-  const target = zone(state, zoneKey(1)), other = side === 'top' ? 'bottom' : 'top';
-  for (const id of ids) locate(state, id, target.key, seq);
-  target[side] = ids.slice();
-  target[other] = target[other].filter(id => !ids.includes(id));
-  target.count = Math.max(target.count, ids.length);
+  observePilePrefix(state, zone(state, zoneKey(1)), side, ids, seq);
 }
 
 // The native protocol classes use getters over Protocol/ProtoObj while forks
@@ -826,12 +1013,14 @@ export function reduce(previous, event) {
       revealSkillHand(state, data, seq);
       revealSkillPile(state, data, seq);
       if (int(data.SpellID) === YICHENG) recordYichengPrompt(state, data, seq);
+      if (int(data.SpellID) === ZUILUN) recordZuilunPrompt(state, data, seq);
       if (int(data.SpellID) === ZONGXUAN_PO && int(data.Type) === OPT_SEL_ACT && data.Params != null) {
         recordZongxuanCandidates(state, ZONGXUAN_PO, int(data.SeatID) ?? int(data.SrcSeatID), data.Params, seq);
       }
       if (CONSERVATIVE.has(Number(data.SpellID))) note(state, `skill:${data.SpellID}`, `技能 ${data.SpellID} 的隐藏移牌仅保留可能归属`, seq);
       break;
     case 'CGsRoleSpellOptRep':
+      recordZuilunDrag(state, data);
       revealZhitianTop(state, data, seq);
       if (CONSERVATIVE.has(Number(data.SpellID))) note(state, `skill:${data.SpellID}`, `技能 ${data.SpellID} 的隐藏移牌仅保留可能归属`, seq);
       break;

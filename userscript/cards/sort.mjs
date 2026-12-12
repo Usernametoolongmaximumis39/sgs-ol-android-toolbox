@@ -74,14 +74,14 @@ export function createHandSort(runtime) {
     let applied = preferences.locked;
     if (!applied) preferences.mode = 'type';
     const on = (target, event, listener) => events.push(runtime.on(target, event, listener));
-    const canSort = () => !button.destroyed && button.visible !== false && button.enabled !== false &&
+    const canSort = () => !container.dragCardUi && !container.dragIng &&
+      !button.destroyed && button.visible !== false && button.enabled !== false &&
       button._enabled !== false && self.enableSortBtn !== false && container.seat?.CanViewHandCard !== false &&
       runtime.game?.CanOperationInGame?.() !== false && !runtime.game?.IsViewerOrReplay?.();
     const cardsKey = () => container.cardUis?.map(ui => ui?.Card?.CardId).join(',');
     function sort(automatic = false) {
       if (!canSort() || automatic && self.seat?.HasSkill?.(SORT_INHIBITOR_SKILL)) return;
-      sortRemakeHand(container, preferences.mode);
-      previousCards = cardsKey();
+      if (sortRemakeHand(container, preferences.mode)) previousCards = cardsKey();
     }
     function updateLabel() {
       if (!('label' in button) || !(button.width > 0 && button.height > 0)) return;

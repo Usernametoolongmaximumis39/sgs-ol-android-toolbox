@@ -1,4 +1,5 @@
 import { canvasTurn, nativeBox } from '../../../shared/card-reveals.js';
+import { nativeSeat } from '../../../core/seat.js';
 import { read } from '../../../shared/safe-read.js';
 import { DIRECTIONS } from './routes.js';
 
@@ -41,7 +42,7 @@ export function readBattle(ctx, scene) {
   const stage = ctx.window.Laya?.stage;
   if (!stage) return null;
   if (scene === undefined) scene = read(() => ctx.game.getScene());
-  const self = scene?.SelfSeatUi ?? scene?.selfSeatUI, seat = self?.seat;
+  const self = scene?.SelfSeatUi ?? scene?.selfSeatUI, seat = nativeSeat(self);
   const hand = self?.cardContainer ?? self?.CardContainer;
   if (!isShown(scene) || scene.IsViewer || scene.isNormalOver || seat?.IsSelf !== true || seat.IsDead
     || !hand || hand.destroyed || read(() => ctx.game.isReplay(scene))) return null;
@@ -57,7 +58,7 @@ export function readBattle(ctx, scene) {
   const roundSeat = read(() => gameContext.CurrentRoundPlayerSeat);
   const ownTurn = !!caifeng || seat.InDealRound === true || (hand.SelectContext ?? hand.selectCardContext)?.Purpose === 'deal'
     || (roundSeat ? roundSeat === seat : (seat.InOwnRound2 ?? seat.InOwnRound) === true);
-  return { stage, scene, self, seat, hand, modal, ownTurn };
+  return { stage, scene, self, seat, hand, modal, ownTurn, gameContext };
 }
 
 export function openMap({ stage, seat, ownTurn, modal }) {

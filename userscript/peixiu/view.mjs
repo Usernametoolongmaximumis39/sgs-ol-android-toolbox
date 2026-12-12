@@ -80,7 +80,7 @@ export function createRemakePeixiuView(ctx, onSuit, battle) {
         scope.listen(proxy, 'blur', markFocus);
       }
       // Conch delivers touch gestures to Laya without a browser canvas event path.
-      if (window.conch) {
+      if (window.conch || !document?.addEventListener) {
         let timer;
         const cancel = () => { window.clearTimeout(timer); timer = undefined; };
         button.on(laya.Event.MOUSE_DOWN, button, () => {

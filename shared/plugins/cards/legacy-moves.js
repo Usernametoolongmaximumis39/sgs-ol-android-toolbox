@@ -148,7 +148,14 @@ export function legacyBeforeMove(state, data, seq, h) {
   const supplied = idsOf(data.CardIDs), fromKey = h.zoneKey(from, fromSeat, data.FromZoneParam);
   const result = {};
   m.moveIndex++;
-  if (m.jieliDeferred && m.moveIndex - m.jieliDeferred.moveIndex > 1) delete m.jieliDeferred;
+  for (const key of ['jieliDeferred', 'tianhouDeferred']) {
+    const d = m[key];
+    if (d && m.moveIndex - d.moveIndex > 1) {
+      delete m[key];
+      const pile = state.zones[d.deck];
+      if (pile?.top?.length && !pile.top.some(id => id > 0)) pile.top = [];
+    }
+  }
   if (!Number.isInteger(count) || count <= 0 || count > 2000) return result;
   const candidate = values => { if (values?.length === count && present(state, values, fromKey)) result.ids = values.slice(); };
   if (skill === 3694 && from === 0 && to === 1 && Number(data.ToPosition) === TOP + 1 && move === 19) return { ids: [], position: UNKNOWN, destination: UNKNOWN, hiddenCreation: true };
@@ -198,14 +205,15 @@ export function legacyBeforeMove(state, data, seq, h) {
   if (skill === 3543 && from === 2 && to === 1 && !supplied.length) {
     const order = state.zones[fromKey]?.order || [];
     const last = m.lastDiscard;
-    // A cost such as Qiaozhi's goes straight from the owner's hand/equipment
-    // into discard. If all those cards return immediately, no older discard
-    // or missing suit lookup can change which cards they were.
     const ownDiscard = last && last.owner === actor && last.moveIndex + 1 === m.moveIndex;
     const batch = ownDiscard ? last.ids : order;
-    if (ownDiscard && batch.length === count && batch.every(id => ![3, 4].includes(suit(state, id)))) candidate(batch.slice().reverse());
-    else if ((ownDiscard || state.zones[fromKey]?.count === order.length) && batch.every(id => [1, 2, 3, 4].includes(suit(state, id)))) {
-      candidate(batch.filter(id => [1, 2].includes(suit(state, id))).reverse());
+    const red = batch.filter(id => [1, 2].includes(suit(state, id)));
+    if (ownDiscard) {
+      // The immediately preceding public batch bounds the candidates, even before suits load.
+      const eligible = batch.filter(id => ![3, 4].includes(suit(state, id)));
+      candidate((eligible.length === count ? eligible : red).reverse());
+    } else if (state.zones[fromKey]?.count === order.length && batch.every(id => [1, 2, 3, 4].includes(suit(state, id)))) {
+      candidate(red.reverse());
     }
   }
   if ([7016, 7017].includes(skill) && to === 5 && count === 1 && actor === state.selfSeatId) {
@@ -226,11 +234,23 @@ export function legacyBeforeMove(state, data, seq, h) {
       delete m.qiTransfer; delete m.qiDeath;
     }
   }
+  if ([987, 988].includes(skill)) {
+    if (from === 1 && to === 10) result.position = TOP;
+    if (from === 10 && to === 1) result.destination = TOP;
+  }
+  if (skill === 7011) {
+    if (from === 1 && [8, 10].includes(to)) result.position = TOP;
+    if ([8, 10].includes(from) && to === 1) result.destination = TOP;
+  }
+  if (skill === 3245) {
+    if (from === 1 && [3, 5, 8, 10].includes(to)) result.position = TOP;
+    if ([3, 5, 8, 10].includes(from) && to === 1) result.destination = TOP;
+  }
   if (TEMP_SKILLS.has(skill) && [8, 10].includes(from)) {
     const trace = m.temp[`${actor}:${skill}:${from}`];
     if (trace?.valid && (trace.seen || trace.closed)) {
       const available = trace.original.filter(id => !trace.returned.includes(id) && exact(state, id, fromKey));
-      const destination = Number(data.ToPosition);
+      const destination = result.destination ?? Number(data.ToPosition);
       if (to === 1 && [TOP, BOTTOM].includes(destination)) {
         const size = trace.original.length;
         const selected = available
@@ -263,19 +283,64 @@ export function legacyBeforeMove(state, data, seq, h) {
       if (count === 1 && order.length === state.zones[fromKey]?.count) candidate(order.slice(0, 1));
     }
   }
+  if ([987, 988].includes(skill) && from === 10 && to === 1 && !supplied.length && !result.ids) {
+    const lifted = m.guanxuPile?.[fromKey];
+    if (!m.guanxuExchanged?.[fromKey] && lifted?.length === count && members(state, fromKey).length === count) {
+      candidate(lifted);
+    }
+  }
   if (skill === 3483) {
     const exchange = state.pending[`legacyExchange:${skill}:${actor}`];
-    if (from === 1 && to === 10 && Number(data.FromPosition) === UNKNOWN && exchange?.turn === state.turn && exchange.pile?.length === count && present(state, exchange.pile, fromKey)) {
+    if (from === 1 && to === 10) {
       result.position = TOP;
-      if (!supplied.length) result.ids = exchange.pile.slice();
+      if (!supplied.length && exchange?.turn === state.turn && exchange.pile?.length === count && present(state, exchange.pile, fromKey)) {
+        result.ids = exchange.pile.slice();
+      }
     }
-    if (from === 10 && to === 1 && Number(data.FromPosition) === UNKNOWN && !supplied.length) {
-      const hand = m.jieliHands?.[fromKey] || [];
-      const all = members(state, fromKey);
-      if (hand.length && all.length === state.zones[fromKey]?.count && all.length === count + hand.length) {
-        // The server returns the deck group before identifying the swapped hand
-        // group. Defer identities until that next public result disambiguates it.
-        m.jieliDeferred = { source: fromKey, all, handCount: hand.length, count, actor, deck: h.zoneKey(1), destination: Number(data.ToPosition), moveIndex: m.moveIndex };
+    if (from === 10 && to === 1) {
+      result.destination = TOP;
+      if (!supplied.length) {
+        const lifted = m.jieliPile?.[fromKey];
+        if (!m.jieliExchanged?.[fromKey] && lifted?.length === count && members(state, fromKey).length === count && present(state, lifted, fromKey)) {
+          result.ids = lifted.slice();
+        } else {
+          const hand = m.jieliHands?.[fromKey] || [];
+          const all = members(state, fromKey);
+          if (hand.length && all.length === state.zones[fromKey]?.count && all.length === count + hand.length) {
+            // The server returns the deck group before identifying the swapped hand
+            // group. Defer identities until that next public result disambiguates it.
+            m.jieliDeferred = { source: fromKey, all, handCount: hand.length, count, actor, deck: h.zoneKey(1), destination: TOP, moveIndex: m.moveIndex };
+          }
+        }
+      }
+    }
+  }
+  if (skill === 3903) {
+    const exchange = state.pending[`legacyExchange:${skill}:${actor}`];
+    if (from === 1 && to === 10) {
+      result.position = TOP;
+      const topPile = exchange?.topPile ?? exchange?.pile;
+      if (!supplied.length && exchange?.turn === state.turn && topPile?.length === count && present(state, topPile, fromKey)) {
+        result.ids = topPile.slice();
+      }
+    }
+    if (from === 10 && to === 1) {
+      result.destination = TOP;
+      if (!supplied.length && !result.ids) {
+        const lifted = m.tianhouPile?.[fromKey];
+        const hand = m.tianhouHands?.[fromKey] || [];
+        const taken = m.tianhouTaken?.[fromKey] || [];
+        if (!m.tianhouExchanged?.[fromKey] && lifted?.length === count && members(state, fromKey).length === count) {
+          candidate(lifted);
+        } else if (lifted?.length === count && hand.length === 1 && taken.length === 1 && lifted.includes(taken[0]) && !lifted.includes(hand[0])) {
+          const replaced = lifted.map(id => id === taken[0] ? hand[0] : id);
+          if (members(state, fromKey).length === count) candidate(replaced);
+        } else if (hand.length) {
+          const all = members(state, fromKey);
+          if (all.length === state.zones[fromKey]?.count && all.length === count + hand.length) {
+            m.tianhouDeferred = { source: fromKey, all, hand: hand.slice(), pile: lifted?.slice() || null, handCount: hand.length, count, actor, deck: h.zoneKey(1), destination: TOP, moveIndex: m.moveIndex };
+          }
+        }
       }
     }
   }
@@ -288,8 +353,10 @@ export function legacyAfterMove(state, data, seq, ids, h) {
   const m = memory(state), skill = Number(data.SpellID), from = Number(data.FromZone), to = Number(data.ToZone), count = Number(data.CardCount), move = Number(data.MoveType);
   const fromSeat = Number(data.FromID), toSeat = Number(data.ToID), actor = Number(data.SrcSeatID);
   const complete = ids.length === count;
-  if (to === 2 && [5, 6].includes(from) && seat(fromSeat) && complete) {
-    m.lastDiscard = { owner: fromSeat, ids: ids.slice(), moveIndex: m.moveIndex };
+  // Use/response cleanup from the processing area identifies the card user in SrcSeatID.
+  const discardOwner = [5, 6].includes(from) ? fromSeat : from === 3 && [16, 17].includes(move) ? actor : null;
+  if (to === 2 && seat(discardOwner) && complete) {
+    m.lastDiscard = { owner: discardOwner, ids: ids.slice(), moveIndex: m.moveIndex };
   } else delete m.lastDiscard;
   if (skill === 3653 && from === 3 && to === 2 && move === 14) {
     const x = m.jianzhi[actor];
@@ -312,27 +379,129 @@ export function legacyAfterMove(state, data, seq, ids, h) {
     const item = state.cards[id];
     if (item && !item.tags.includes('捷悟')) item.tags = [...item.tags, '捷悟'].slice(-5);
   }
-  if (skill === 3483 && to === 10 && from === 5) {
-    m.jieliHands ||= {};
-    const k = h.zoneKey(to, toSeat, data.ToZoneParam);
-    if (complete) m.jieliHands[k] = ids.slice();
-    else delete m.jieliHands[k];
-  }
-  if (skill === 3483 && from === 10 && to === 5 && m.jieliDeferred) {
-    const d = m.jieliDeferred;
-    delete m.jieliDeferred;
-    const source = h.zoneKey(from, fromSeat, data.FromZoneParam);
-    if (source === d.source && actor === d.actor && complete && count === d.handCount && ids.every(id => d.all.includes(id))) {
-      const returned = d.all.filter(id => !ids.includes(id));
-      if (returned.length === d.count) {
-        returned.forEach(id => h.locate(state, id, d.deck, seq, undefined, false));
-        // Knowing the returned set does not establish its internal order.
-        if (returned.length === 1 && [TOP, BOTTOM].includes(d.destination)) {
-          const pile = h.zone(state, d.deck), side = d.destination === TOP ? 'top' : 'bottom';
-          const order = pile[side];
-          if (order[0] === null) order[0] = returned[0];
+  if (skill === 3483) {
+    if (from === 1 && to === 10) {
+      const k = h.zoneKey(to, toSeat, data.ToZoneParam);
+      m.jieliPile ||= {}; m.jieliExchanged ||= {};
+      delete m.jieliExchanged[k];
+      if (m.jieliHands) delete m.jieliHands[k];
+      if (complete) m.jieliPile[k] = ids.slice();
+      else delete m.jieliPile[k];
+    }
+    if (to === 10 && from === 5) {
+      m.jieliHands ||= {}; m.jieliExchanged ||= {};
+      const k = h.zoneKey(to, toSeat, data.ToZoneParam);
+      m.jieliExchanged[k] = true;
+      if (complete) m.jieliHands[k] = ids.slice();
+      else delete m.jieliHands[k];
+    }
+    if (from === 10 && to === 1) {
+      const k = h.zoneKey(from, fromSeat, data.FromZoneParam);
+      if (m.jieliPile) delete m.jieliPile[k];
+      if (m.jieliExchanged) delete m.jieliExchanged[k];
+      if (m.jieliHands) delete m.jieliHands[k];
+    }
+    if (from === 10 && to === 5 && m.jieliDeferred) {
+      const d = m.jieliDeferred;
+      delete m.jieliDeferred;
+      const source = h.zoneKey(from, fromSeat, data.FromZoneParam);
+      if (source === d.source && actor === d.actor && complete && count === d.handCount && ids.every(id => d.all.includes(id))) {
+        const returned = d.all.filter(id => !ids.includes(id));
+        if (returned.length === d.count) {
+          returned.forEach(id => h.locate(state, id, d.deck, seq, undefined, false));
+          // Knowing the returned set does not establish its internal order.
+          if (returned.length === 1 && [TOP, BOTTOM].includes(d.destination)) {
+            const pile = h.zone(state, d.deck), side = d.destination === TOP ? 'top' : 'bottom';
+            const order = pile[side];
+            if (order[0] === null) order[0] = returned[0];
+          }
         }
       }
+    }
+  }
+  if (skill === 3903) {
+    const supplied = idsOf(data.CardIDs);
+    if (from === 1 && to === 10) {
+      const k = h.zoneKey(to, toSeat, data.ToZoneParam);
+      const exchange = state.pending[`legacyExchange:${skill}:${actor}`];
+      m.tianhouPile ||= {}; m.tianhouExchanged ||= {}; m.tianhouHands ||= {}; m.tianhouTaken ||= {};
+      delete m.tianhouExchanged[k]; delete m.tianhouHands[k]; delete m.tianhouTaken[k];
+      if (complete) {
+        const topPile = exchange?.turn === state.turn && (exchange.topPile ?? exchange.pile)?.length === count &&
+          (exchange.topPile ?? exchange.pile).every(id => ids.includes(id)) ? (exchange.topPile ?? exchange.pile).slice() : null;
+        m.tianhouPile[k] = topPile || (supplied.length === count ? ids.slice().reverse() : ids.slice());
+      } else delete m.tianhouPile[k];
+    }
+    if (from === 5 && to === 10) {
+      const k = h.zoneKey(to, toSeat, data.ToZoneParam);
+      m.tianhouHands ||= {}; m.tianhouExchanged ||= {};
+      m.tianhouExchanged[k] = true;
+      if (complete) m.tianhouHands[k] = [...(m.tianhouHands[k] || []), ...ids];
+      else delete m.tianhouHands[k];
+    }
+    if (from === 10 && to === 1) {
+      const k = h.zoneKey(from, fromSeat, data.FromZoneParam);
+      if (m.tianhouPile) delete m.tianhouPile[k];
+      if (m.tianhouExchanged) delete m.tianhouExchanged[k];
+      if (m.tianhouHands) delete m.tianhouHands[k];
+      if (m.tianhouTaken) delete m.tianhouTaken[k];
+    }
+    if (from === 10 && to === 5) {
+      const source = h.zoneKey(from, fromSeat, data.FromZoneParam);
+      if (m.tianhouDeferred) {
+        const d = m.tianhouDeferred;
+        delete m.tianhouDeferred;
+        if (source === d.source && actor === d.actor && complete && count === d.handCount && ids.every(id => d.all.includes(id))) {
+          const returned = d.all.filter(id => !ids.includes(id));
+          if (returned.length === d.count) {
+            returned.forEach(id => h.locate(state, id, d.deck, seq, undefined, false));
+            const pile = h.zone(state, d.deck);
+            if (returned.length === 1 && pile.top[0] === null) {
+              pile.top[0] = returned[0];
+            } else if (d.hand.length === 1 && count === 1 && d.pile?.length === d.count &&
+                d.pile.includes(ids[0]) && !d.pile.includes(d.hand[0])) {
+              const replaced = d.pile.map(id => id === ids[0] ? d.hand[0] : id);
+              if (pile.top.length >= d.count && pile.top.slice(0, d.count).every(id => id === null)) {
+                for (let i = 0; i < d.count; i++) pile.top[i] = replaced[i];
+              } else if (!pile.top.length) {
+                pile.top = replaced.slice();
+              }
+            }
+          }
+        }
+      } else {
+        m.tianhouExchanged ||= {}; m.tianhouTaken ||= {};
+        m.tianhouExchanged[source] = true;
+        if (complete) m.tianhouTaken[source] = [...(m.tianhouTaken[source] || []), ...ids];
+        else delete m.tianhouTaken[source];
+      }
+    }
+  }
+  if ([987, 988].includes(skill)) {
+    const supplied = idsOf(data.CardIDs);
+    if (from === 1 && to === 10) {
+      const k = h.zoneKey(to, toSeat, data.ToZoneParam);
+      const exchange = state.pending[`legacyExchange:${skill}:${actor}`];
+      m.guanxuPile ||= {}; m.guanxuExchanged ||= {};
+      delete m.guanxuExchanged[k];
+      if (complete) {
+        const topPile = exchange?.turn === state.turn && exchange.topPile?.length === count &&
+          exchange.topPile.every(id => ids.includes(id)) ? exchange.topPile.slice() : null;
+        m.guanxuPile[k] = topPile || (supplied.length === count ? ids.slice().reverse() : ids.slice());
+      } else delete m.guanxuPile[k];
+    }
+    if (to === 10 && from === 5) {
+      m.guanxuExchanged ||= {};
+      m.guanxuExchanged[h.zoneKey(to, toSeat, data.ToZoneParam)] = true;
+    }
+    if (from === 10 && to === 5) {
+      m.guanxuExchanged ||= {};
+      m.guanxuExchanged[h.zoneKey(from, fromSeat, data.FromZoneParam)] = true;
+    }
+    if (from === 10 && to === 1) {
+      const k = h.zoneKey(from, fromSeat, data.FromZoneParam);
+      if (m.guanxuPile) delete m.guanxuPile[k];
+      if (m.guanxuExchanged) delete m.guanxuExchanged[k];
     }
   }
   if (TEMP_SKILLS.has(skill)) {

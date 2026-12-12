@@ -12,9 +12,11 @@ internal static class Modifier {
     internal static readonly string Home = Path.GetDirectoryName(typeof(Modifier).Assembly.Location);
     internal static string Quote(string s) { return "\"" + s + "\""; } // Windows file names cannot contain quotes.
     internal static void Engine(string mode, string input, string output, string profile, Action<string> log) {
+        bool managed = (mode == "build" || mode == "script") && !ProgramUpdate.DirectScriptDownloads();
         var info = new ProcessStartInfo {
             FileName=Path.Combine(Home,"runtime","bin","java.exe"), WorkingDirectory=Home,
-            Arguments="-Xmx768m -Djava.net.useSystemProxies=true -Djavax.net.ssl.trustStoreType=Windows-ROOT -Djavax.net.ssl.trustStore=NONE -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp lib/* ApkEngine "
+            Arguments=(managed ? "-Dsgsol.github.managed=true " : "")
+                +"-Xmx768m -Djava.net.useSystemProxies=true -Djavax.net.ssl.trustStoreType=Windows-ROOT -Djavax.net.ssl.trustStore=NONE -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp lib/* ApkEngine "
                 +mode+" "+Quote(Path.GetFullPath(input))+(output==null?"":" "+Quote(mode=="stock"?output:Path.GetFullPath(output))),
             UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true, RedirectStandardOutput=true,
             RedirectStandardError=true, StandardOutputEncoding=Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8

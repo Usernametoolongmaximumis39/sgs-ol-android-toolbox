@@ -59,7 +59,8 @@ export function installHeroAssist(runtime) {
   const { window, scope } = runtime;
   const zhuohun = createZhuohunDisplay(window);
   const quanyu = createQuanyuDisplay(window);
-  const jiyu = createJiyuDisplay({ getScene: runtime.scene }, seatUIs);
+  // The remake uses IsSeatState to lay out text inside the portrait.
+  const jiyu = createJiyuDisplay({ getScene: runtime.scene }, seatUIs, { portraitState: true });
   const errors = new Map(), listeners = [];
   let scene, self, seat, endedScene, proxy, offFrame, resuming = false;
 
@@ -99,13 +100,18 @@ export function installHeroAssist(runtime) {
     offFrame?.();
     clear();
     scene = next; self = nextSelf; seat = nextSeat;
-    offFrame = scene && runtime.on(scene.ged || runtime.dispatcher, 'RESUM_KEY_FRAME_STATUS_UPDATE', frame => {
+    if (!scene) { offFrame = null; return; }
+    const ged = scene.ged || runtime.dispatcher;
+    const subscriptions = ['OPEN_WINDOW', 'OPENED_WINDOW', 'UPDATE_WINDOW', 'windowClosed']
+      .map(type => runtime.on(ged, type, xushao.onWindow));
+    subscriptions.push(runtime.on(ged, 'RESUM_KEY_FRAME_STATUS_UPDATE', frame => {
       if (!permitted(runtime.scene(), true)) return;
       safe('济宇辅助', () => {
         jiyu.restoreFrame(scene, frame);
         jiyu.update(scene, self, runtime.enabled('jiyuAssist'));
       }, jiyu.clear);
-    });
+    }));
+    offFrame = () => subscriptions.forEach(release => release());
   }
 
   function render() {

@@ -831,6 +831,40 @@ export const panelCss = `
     gap: 7px;
   }
 
+  .reveal-options { display: grid; gap: 5px; margin-top: 3px; }
+  .reveal-option {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+    color: #e6d8be;
+    font-size: 12px;
+  }
+  .reveal-levels {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 11px;
+    background: #0d090652;
+  }
+  .reveal-levels button {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 32px;
+    padding: 0;
+    border-radius: 8px;
+    color: #d4c3ac;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .reveal-levels button:hover { background: #efc47d16; }
+  .reveal-levels button[aria-pressed="true"] {
+    font-weight: 700;
+    color: #ffe3ac;
+    background: linear-gradient(180deg, #9d703d80, #79512970);
+    box-shadow: inset 0 0 0 1px #f0c67878;
+  }
+
   .tile-switch {
     min-height: 46px;
     padding: 7px 10px;

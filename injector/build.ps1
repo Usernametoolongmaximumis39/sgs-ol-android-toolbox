@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([string]$Jdk=$env:JAVA_HOME,[Parameter(Mandatory)][string]$AndroidJar,
       [Parameter(Mandatory)][string]$BuildTools,[Parameter(Mandatory)][string]$DexTools,
-      [string]$OutputDirectory=(Join-Path $PSScriptRoot 'out'))
+      [string]$OutputDirectory=(Join-Path $PSScriptRoot 'out'),[switch]$UsePublishedScript)
 $ErrorActionPreference='Stop'
 function Run([string]$exe,[string[]]$argv){ & $exe @argv; if($LASTEXITCODE -ne 0){throw "构建工具退出 $LASTEXITCODE ($exe)"} }
 if(!$Jdk -or !(Test-Path -LiteralPath (Join-Path $Jdk 'jmods/java.base.jmod'))){throw '请用 -Jdk 指定带 jmods 的完整 Windows x64 JDK 21。'}
@@ -21,9 +21,20 @@ try {
     $dist=Join-Path $stage 'dist'; $lib=Join-Path $dist 'lib'; $classes=Join-Path $stage 'classes'; $assets=Join-Path $classes 'payload'
     $mobile=Join-Path $stage 'mobile'; $dex=Join-Path $stage 'dex'
     New-Item -ItemType Directory -Force $assets,$mobile,$dex,$lib | Out-Null
-    $snapshot=Join-Path $stage 'script'
-    Run node @((Join-Path $web 'build.mjs'),$snapshot)
-    $script=Join-Path $snapshot 'sgsol-toolbox.user.js'
+    if ($UsePublishedScript) {
+        # The embedded file is the minimum accepted online version. A development
+        # script must not prevent making APKs while its release is still pending.
+        $script=Join-Path $root 'release/sgsol-toolbox.user.js'
+        $manifest=Get-Content -LiteralPath (Join-Path $root 'release/update.json') -Raw | ConvertFrom-Json
+        if ((Get-Item -LiteralPath $script).Length -ne $manifest.bytes -or
+            (Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash -ne $manifest.sha256) {
+            throw 'release 中的脚本与更新清单不一致。'
+        }
+    } else {
+        $snapshot=Join-Path $stage 'script'
+        Run node @((Join-Path $web 'build.mjs'),$snapshot)
+        $script=Join-Path $snapshot 'sgsol-toolbox.user.js'
+    }
     Copy-Item -LiteralPath $script -Destination (Join-Path $assets 'toolbox.user.js')
     Copy-Item -LiteralPath $script -Destination $dist
     Copy-Item -LiteralPath (Join-Path $channel 'src/load-embedded.js') -Destination (Join-Path $assets 'loader.js')

@@ -38,11 +38,16 @@ export function legacyReveal(state, data, seq, api) {
     for (const id of values) locate(state, id, key, seq);
     record.order = [...new Set([...record.order, ...values])];
     if (side) {
-      record[side] = values.slice();
+      record[side] = [...values, ...(record[side] || []).slice(values.length).map(id => values.includes(id) ? null : id)];
+      record.count = Math.max(record.count, values.length);
       const other = side === 'top' ? 'bottom' : 'top';
-      record[other] = record[other].filter(id => !values.includes(id));
+      record[other] = (record[other] || []).map((id, i) => {
+        const pos = values.indexOf(id);
+        return pos < 0 || record.count - 1 - i === pos ? id : null;
+      });
+    } else {
+      record.count = Math.max(record.count, values.length);
     }
-    record.count = Math.max(record.count, values.length);
     return true;
   };
 
@@ -81,18 +86,30 @@ export function legacyReveal(state, data, seq, api) {
         ([987, 988, 3483].includes(skill) ? data.Param === 1 : data.Param === 0)) {
       const groups = countedGroups(params);
       if (!groups) return false;
-      if (groups.hand.length && !seat(target)) return false;
+      const handOwner = skill === 3903 && !seat(target) ? (seat(data.SrcSeatID) ? data.SrcSeatID : data.SeatID) : target;
+      if (groups.hand.length && !seat(handOwner)) return false;
       // All unmasked identities received locally are observations. Record both
       // halves; do not infer ownership from masked zeros or an incomplete list.
-      // GuanXu/YaShi/TianHou lay the block out bottom-to-top in the window,
-      // while the pile record is top-first. Jieli keeps the window order.
-      if (groups.pile.length) pile([987, 988, 3903].includes(skill) ? groups.pile.slice().reverse() : groups.pile, 'top');
-      if (groups.hand.length) hand(groups.hand, target, true);
+      // GuanXu/YaShi lay the block out bottom-to-top in the window, while the
+      // pile record is top-first. Jieli and TianHou2025 keep top-first order.
+      const topOrder = [987, 988].includes(skill) ? groups.pile.slice().reverse() : groups.pile.slice();
+      if (groups.pile.length) pile(topOrder, 'top');
+      // Jieli only reveals the target's longest-name hand subset, never the full hand.
+      if (groups.hand.length) hand(groups.hand, handOwner, skill !== 3483);
       state.pending ||= {};
       state.pending[`legacyExchange:${skill}:${data.SrcSeatID}`] = {
-        skill, turn: state.turn, target, pile: groups.pile, hand: groups.hand, seq,
+        skill, turn: state.turn, target: handOwner, pile: groups.pile, topPile: topOrder, hand: groups.hand, seq,
       };
       return true;
+    }
+    // TianHou2025 OPT_SKILL_FLAG2: [seatId, ...watchedTopCards] after optional exchange.
+    if (skill === 3903 && type === 29 && Array.isArray(params) &&
+        params.length >= 2 && params.length <= 5 && seat(params[0])) {
+      return pile(params.slice(1), 'top');
+    }
+    // Classic TianHou (3245) OPT_SKILL_FLAG1: [topCardId] shown in QiXingWindow.
+    if (skill === 3245 && type === 28 && params?.length === 1) {
+      return pile(params, 'top');
     }
     // GuanGu virtual-card data starts with a control value, followed by exact
     // [cardId, skillId, property] triples. Only the first entry of each triple

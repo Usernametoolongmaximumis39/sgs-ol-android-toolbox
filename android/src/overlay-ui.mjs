@@ -22,6 +22,7 @@ const manualUpdateNotices = new Map([
 function send(type, key, value) { sendPacket({ type, key, value }); }
 
 const settings = {
+  get: key => values[key],
   enabled: key => values[key] === true,
   listen(listener) { settingsListeners.add(listener); return () => settingsListeners.delete(listener); },
   set(key, value) { send('setting', key, value); },

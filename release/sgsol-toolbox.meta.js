@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         三国杀OL工具箱 · 安卓版
 // @namespace    sgsol-toolbox/android
-// @version      1.0.0
+// @version      1.0.1
 // @description  4399、安卓官服和网页重制版共用的三国杀OL工具箱
 // @match        https://*.sanguosha.com/220/miniGame/*
 // @run-at       document-start

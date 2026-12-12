@@ -83,9 +83,8 @@ export function mountOverlayHost(window, settings, services, ball, updater, call
           break;
         case 'view': recordsVisible = mode === 'panel' && category === 'records'; break;
         case 'setting':
-          if (typeof value !== 'boolean') break;
-          if (key === 'hide4399Orb') ball.set(value);
-          else settings.set(key, value);
+          if (key !== 'hide4399Orb') settings.set(key, value);
+          else if (typeof value === 'boolean') ball.set(value);
           break;
         case 'reward': if (typeof key === 'string' && typeof value === 'boolean') rewards?.setOption(key, value); break;
         case 'card': if (cardTypes.has(key)) legacyCards?.select(key); break;

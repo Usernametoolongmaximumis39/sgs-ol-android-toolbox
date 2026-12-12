@@ -1,6 +1,9 @@
 package tools.sgsol.channel4399;
 
 import android.app.*;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.*;
 import android.util.AtomicFile;
 import android.util.Log;
@@ -138,6 +141,21 @@ public final class StartupUpdates implements Application.ActivityLifecycleCallba
             if (started>0) ToolboxBridge.updateReady();
         }
     }
+    private boolean managedNetwork() {
+        // A VPN can remain invisible to both ProxySelector and the app's network interfaces.
+        ConnectivityManager manager=(ConnectivityManager)app.getSystemService(Application.CONNECTIVITY_SERVICE);
+        if(manager==null)return true;
+        try {
+            if(Build.VERSION.SDK_INT>=23 && manager.getDefaultProxy()!=null)return true;
+            for(Network network:manager.getAllNetworks()){
+                NetworkCapabilities caps=manager.getNetworkCapabilities(network);
+                if(caps!=null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return true;
+            }
+        } catch(SecurityException denied) {
+            // Do not request additional permissions. ReleaseFeed still checks proxy and tunnel settings.
+        } catch(RuntimeException unavailable) { return true; }
+        return false;
+    }
     private void checkRelease(String reason) {
         Active usable=active;
         String message;
@@ -162,7 +180,7 @@ public final class StartupUpdates implements Application.ActivityLifecycleCallba
             if (usable==null) UI.post(() -> requireUpdate("正在从 GitHub 验证脚本…"));
             // A fresh, signed embedded release may satisfy the manifest fast path. An expired/unverified
             // first install without a previous online release must fetch and verify the complete envelope.
-            ReleaseFeed.Release online=ReleaseFeed.latest(floor,base);
+            ReleaseFeed.Release online=ReleaseFeed.latest(floor,base,managedNetwork());
             if (saved!=online) {
                 ScriptUpdates.write(envelope,online.envelope,0);
                 if (!readSaved(envelope,floor).payload.sha.equals(online.payload.sha)) throw new IOException("更新写入校验失败");

@@ -1,8 +1,9 @@
-import { indexHandCards, observedHandCandidates, sortCards, zoneKey } from '@toolbox/src/plugins/cards/model.js';
+import { indexHandCards, observedHandCandidates, sortCards, yichengDisplayCards, zoneKey } from '@toolbox/src/plugins/cards/model.js';
 import { nativeSeat, nativeSeatId } from '@toolbox/src/core/seat.js';
 import { publicHandCount } from './public-hands.mjs';
 import { CARD_SUITS } from '@toolbox/src/shared/card-miniatures.js';
 import { isNativeNodeVisibleOnStage } from '@toolbox/src/shared/native-tree.js';
+import { boundsIn } from '../peixiu/layout.mjs';
 
 const REVEAL_FULL_CARDS = 5;
 const REVEAL_PARTIAL_CARD = 0.75;
@@ -19,7 +20,9 @@ const SHORT_NAMES = {
 };
 const ORDER_NAMES = { time: '先后', suit: '花色', type: '类别', number: '点数' };
 const ORDERS = Object.keys(ORDER_NAMES);
-const LISTS = [['top', '牌堆顶', '最顶在左'], ['bottom', '牌堆底', '最底在右'], ['discard', '本回合弃牌', '新的在右']];
+const LISTS = [['yicheng', '易城展示', '待结算'], ['top', '牌堆顶', '最顶在左'],
+  ['bottom', '牌堆底', '最底在右'], ['discard', '本回合弃牌', '新的在右']];
+const ROW_HEIGHT = 83;
 const UNKNOWN_PILE_CARD = { name: '未知', uncertain: true };
 
 function label(laya, owner, text, x, y, width, height, style = {}) {
@@ -173,11 +176,11 @@ function createRevealScroll(runtime) {
     return box;
   }
 
-  function paint(box, items, width) {
-    const key = JSON.stringify([items, width]);
+  function paint(box, items, width, columns) {
+    const key = JSON.stringify([items, width, columns]);
     if (key === box.key) return;
     box.key = key;
-    const chip = (width - REVEAL_FULL_CARDS * REVEAL_GAP) / (REVEAL_FULL_CARDS + REVEAL_PARTIAL_CARD);
+    const chip = (width - columns * REVEAL_GAP) / (columns + REVEAL_PARTIAL_CARD);
     const step = chip + REVEAL_GAP;
     const contentWidth = step * items.length - REVEAL_GAP;
     const viewport = Math.min(contentWidth, width);
@@ -201,9 +204,14 @@ function createRevealScroll(runtime) {
 function revealLayout(runtime, scene, state, getMeta, owner, boxes, scroller) {
   const laya = runtime.window.Laya, stage = laya.stage;
   const visible = new Set(), hands = indexHandCards(state);
+  const columns = runtime.setting?.('revealColumns') ?? REVEAL_FULL_CARDS;
+  owner.alpha = (runtime.setting?.('revealOpacity') ?? 100) / 100;
+  const hand = scene.SelfSeatUi?.cardContainer, rect = hand?.HandCardRect ?? hand?.handCardRect;
+  const handBox = hand?.cardUis?.length && rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)
+    && boundsIn(laya, owner, hand, rect);
   for (const seat of scene.seatContainer.seatUIs || []) {
     const id = nativeSeatId(seat), anchor = seat?.stateContainer ?? seat?.seatAvatar;
-    if (id === undefined || id === state.selfSeatId || state.seats[id]?.dead || seat.seat?.IsDead ||
+    if (id === undefined || id === state.selfSeatId || state.seats[id]?.dead || nativeSeat(seat)?.IsDead ||
         !isNativeNodeVisibleOnStage(anchor, stage) || !(anchor.width > 0 && anchor.height > 0)) continue;
     const known = hands.get(zoneKey(5, id))?.known ?? [];
     const candidates = observedHandCandidates(state, id, hands);
@@ -217,7 +225,16 @@ function revealLayout(runtime, scene, state, getMeta, owner, boxes, scroller) {
     const p = owner.globalToLocal(anchor.localToGlobal(new laya.Point(left, bottom)));
     const q = owner.globalToLocal(anchor.localToGlobal(new laya.Point(left + (clip?.width ?? anchor.width), bottom)));
     const width = q.x - p.x;
-    if (width <= REVEAL_FULL_CARDS * REVEAL_GAP + 24 || ![p.x, p.y, width].every(Number.isFinite)) continue;
+    if (width <= columns * REVEAL_GAP + 24 || ![p.x, p.y, width].every(Number.isFinite)) continue;
+    // Place the entire scroll target outside our hand, including its hit area.
+    // Work in scene coordinates so stage scaling and rotation apply to both.
+    let y = p.y;
+    if (handBox && p.x < handBox.right && p.x + width > handBox.left &&
+        y < handBox.bottom && y + REVEAL_HEIGHT > handBox.top) {
+      const above = owner.globalToLocal(anchor.localToGlobal(new laya.Point(left, clip?.y ?? 0)));
+      y = above.y - REVEAL_HEIGHT - 4;
+      if (!Number.isFinite(y) || y < 0 || y + REVEAL_HEIGHT > handBox.top) continue;
+    }
     let box = boxes.get(id);
     visible.add(id);
     if (!box) {
@@ -226,8 +243,8 @@ function revealLayout(runtime, scene, state, getMeta, owner, boxes, scroller) {
     }
     const items = [...known.map(card => [card, false]), ...possible.map(card => [card, true])]
       .map(([card, uncertain]) => ({ ...getMeta(card), uncertain }));
-    box.root.pos(p.x, p.y);
-    scroller.paint(box, items, width);
+    box.root.pos(p.x, y);
+    scroller.paint(box, items, width, columns);
   }
   for (const [id, box] of boxes) if (!visible.has(id)) { box.destroy(); boxes.delete(id); }
 }
@@ -273,9 +290,24 @@ export function createCardPresentation(runtime, getMeta, getState, readCount) {
 
   function paintDeck() {
     if (!modal) return;
-    placeWindow();
     const current = getState(), pile = current.zones[zoneKey(1)], count = readCount(scene?.gameRoundInfo) ?? current.deckRemaining;
-    const data = { top: pile?.top ?? [], bottom: pile?.bottom ?? [], discard: current.discardTurn };
+    const data = { yicheng: yichengDisplayCards(current), top: pile?.top ?? [], bottom: pile?.bottom ?? [], discard: current.discardTurn };
+    // Cards in the exchange window have left the draw pile. Keep the two rows separate until the return move.
+    const showExchange = data.yicheng.length > 0;
+    if (modal.showExchange !== showExchange) {
+      modal.showExchange = showExchange;
+      const { root } = modal;
+      let y = 59;
+      for (const row of modal.rows) {
+        row.group.visible = row.kind !== 'yicheng' || showExchange;
+        if (!row.group.visible) continue;
+        row.group.pos(0, y);
+        y += ROW_HEIGHT;
+      }
+      for (const node of [root, root.bgSprite, root.windowBg, root.contentSprite]) node.size(700, y + 18);
+      modal.title = null;
+    }
+    placeWindow();
     const title = count == null ? '牌堆记录' : `牌堆记录 · 剩余 ${count} 张`;
     if (modal.title !== title) { modal.title = title; modal.root.Title = title; }
     for (const row of modal.rows) {
@@ -314,23 +346,21 @@ export function createCardPresentation(runtime, getMeta, getState, readCount) {
     root.name = 'sgs-remake-deck-history';
     root.zOrder = 2147483400;
     root.size(700, 326);
-    root.bgSprite.size(root.width, root.height);
-    root.windowBg.size(root.width, root.height);
-    root.contentSprite.size(root.width, root.height);
     root.closeBtnHandler = close;
     root.addCloseBtn();
     modal = { root, rows: [] };
     try {
-      for (const [i, [kind, title, direction]] of LISTS.entries()) {
-        const y = 59 + 83 * i;
-        label(laya, root.contentSprite, title, 28, y, 130, 27, { fontSize: 22, bold: true });
-        const caption = label(laya, root.contentSprite, '', 28, y + 28, 143, 22, { fontSize: 15, color: '#79664b' });
+      for (const [kind, title, direction] of LISTS) {
+        const group = new laya.Sprite();
+        root.contentSprite.addChild(group);
+        label(laya, group, title, 28, 0, 130, 27, { fontSize: 22, bold: true });
+        const caption = label(laya, group, '', 28, 28, 143, 22, { fontSize: 15, color: '#79664b' });
         const scroll = new laya.Panel();
-        scroll.pos(173, y);
+        scroll.pos(173, 0);
         scroll.size(504, 68);
         scroll.hScrollBarSkin = '';
         if (scroll.hScrollBar) scroll.hScrollBar.visible = false;
-        root.contentSprite.addChild(scroll);
+        group.addChild(scroll);
         const contents = new laya.Sprite();
         contents.name = `sgs-remake-deck-row-${kind}`;
         scroll.addChild(contents);
@@ -338,15 +368,15 @@ export function createCardPresentation(runtime, getMeta, getState, readCount) {
           { color: '#79664b', fontSize: 19 });
         const faces = new laya.Sprite();
         contents.addChild(faces);
-        modal.rows.push({ kind, direction, caption, scroll, contents, empty, faces, key: '' });
+        modal.rows.push({ kind, direction, group, caption, scroll, contents, empty, faces, key: '' });
         if (kind !== 'discard' || !SgsAppTabButton) continue;
         const sort = new SgsAppTabButton();
         sort.init?.();
-        sort.pos(28, y + 51);
+        sort.pos(28, 51);
         sort.size(121, 29);
         sort.labelSize = 15;
         sort.name = 'sgs-remake-discard-sort';
-        root.contentSprite.addChild(sort);
+        group.addChild(sort);
         modal.sort = sort;
         modal.releaseButton = runtime.on(sort, laya.Event.CLICK, click => {
           click?.stopPropagation?.();
