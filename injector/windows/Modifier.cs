@@ -11,7 +11,7 @@ using System.Windows.Forms;
 internal static class Modifier {
     internal static readonly string Home = Path.GetDirectoryName(typeof(Modifier).Assembly.Location);
     internal static string Quote(string s) { return "\"" + s + "\""; } // Windows file names cannot contain quotes.
-    internal static void Engine(string mode, string input, string output, string profile, Action<string> log) {
+    internal static void Engine(string mode, string input, string output, string profile, Action<string> log, Func<string,string,bool> confirmChannel=null) {
         bool managed = (mode == "build" || mode == "script") && !ProgramUpdate.DirectScriptDownloads();
         var info = new ProcessStartInfo {
             FileName=Path.Combine(Home,"runtime","bin","java.exe"), WorkingDirectory=Home,
@@ -29,6 +29,18 @@ internal static class Modifier {
             string line;
             Exception failed=null;
             while ((line=p.StandardOutput.ReadLine()) != null) {
+                if (line.StartsWith("@channel ",StringComparison.Ordinal)) {
+                    var fields=line.Split(' ');
+                    bool approved=false;
+                    try {
+                        approved=mode=="build" && fields.Length==3 && confirmChannel!=null &&
+                            confirmChannel(fields[1],fields[2]);
+                    } finally {
+                        p.StandardInput.BaseStream.WriteByte(approved?(byte)1:(byte)0);
+                        p.StandardInput.BaseStream.Flush();
+                    }
+                    continue;
+                }
                 if (line != "@identity") { log(line); continue; }
                 byte[] key=null;
                 try {
@@ -56,6 +68,8 @@ internal static class Modifier {
                     profile=Path.GetFullPath(args[args.Length-1]); Array.Resize(ref args,args.Length-2);
                 }
                 if (args.Length==2 && args[0]=="--inspect") Engine("inspect",args[1],null,profile,Console.WriteLine);
+                else if (args.Length==5 && args[0]=="--build" && args[3]=="--trust-sha256" && Regex.IsMatch(args[4],@"\A[0-9a-fA-F]{64}\z"))
+                    Engine("build",args[1],args[2],profile,Console.WriteLine,(pkg,sha)=>sha.Equals(args[4],StringComparison.OrdinalIgnoreCase));
                 else if (args.Length==3 && args[0]=="--build") Engine("build",args[1],args[2],profile,Console.WriteLine);
                 else if(args.Length==2 && args[0]=="--official") Acquisition.OfficialDownload(args[1],Console.WriteLine);
                 else if(args.Length==2 && args[0]=="--download-script") Engine("script",args[1],null,null,Console.WriteLine);
@@ -64,7 +78,7 @@ internal static class Modifier {
                     var devices=Acquisition.Discover(port,Console.WriteLine);foreach(var d in devices)Console.WriteLine(d);
                     if(devices.Count==0)Console.WriteLine("未找到已授权且已安装完整原包的设备。");
                 }
-                else if(args.Length==4 && args[0]=="--adb-pull") Acquisition.Pull(args[1],args[2]=="official"?Acquisition.Official:args[2]=="4399"?Acquisition.Channel:args[2],args[3],Console.WriteLine);
+                else if(args.Length==4 && args[0]=="--adb-pull") Acquisition.Pull(args[1],args[2]=="official"?Acquisition.Official:args[2]=="4399"?Acquisition.Channel:args[2]=="xiaomi"?Acquisition.Xiaomi:args[2]=="uc"?Acquisition.UC:args[2],args[3],Console.WriteLine);
                 else throw new IOException("支持 --inspect、--build、--official、--adb-list、--adb-pull 和 --download-script，参数见使用说明。");
                 return 0;
             } catch(Exception e) { Console.Error.WriteLine(e.Message); return 1; }
@@ -621,7 +635,7 @@ internal sealed class MainForm : Form
     private static string Description(List<string> lines)
     {
         foreach (string line in lines)
-            if (line.Contains("识别为") && (line.Contains("官服") || line.Contains("4399")))
+            if (line.StartsWith("识别为 ",StringComparison.Ordinal))
                 return line;
         return string.Join("　", lines.ToArray());
     }
@@ -641,8 +655,7 @@ internal sealed class MainForm : Form
             return Description(lines);
         });
 
-        string channel = desc.Contains("4399") ? "4399" :
-            (desc.Contains("官服") || desc.Contains(Acquisition.Official) ? "官服" : "");
+        string channel = Regex.Match(desc, @"^识别为 (\S+)").Groups[1].Value;
         if (desc.Length == 0)
             desc = "基础 APK 已通过检验";
         if (channel.Length != 0 && !desc.Contains(channel))
@@ -705,8 +718,7 @@ internal sealed class MainForm : Form
                     if (picker.SelectedDevice == null) return;
                     serial = picker.SelectedDevice.Serial;
                     package = picker.SelectedDevice.Package;
-                    label = package == Acquisition.Channel ? "4399" :
-                        (package == Acquisition.Official ? "官服" : "ADB");
+                    label = Acquisition.ChannelName(package);
                 }
             }
 
@@ -764,7 +776,11 @@ internal sealed class MainForm : Form
             StageAt(ForgeStage.VerifyBase, 0.15f, "准备验证基础 APK");
             make.Text = "正在锻造…";
             Log("开始锻造 " + Path.GetFileName(input));
-            await Task.Run(delegate { Modifier.Engine("build", input, dest, Identity.DefaultFolder, Log); });
+            await Task.Run(delegate { Modifier.Engine("build", input, dest, Identity.DefaultFolder, Log,
+                (pkg,sha) => (bool)Invoke(new Func<bool>(() =>
+                    MessageBox.Show(this, "尚未收录此渠道的发行证书。请与可信原包核对，来源不明请取消。\n包名 "+pkg+
+                        "\n证书 SHA-256 "+sha+"\n仅本次信任并制作？", "确认新渠道来源",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)==DialogResult.Yes))); });
             if (!File.Exists(dest))
                 throw new IOException("引擎已结束，但未找到成品文件。");
             lastOutput = dest;

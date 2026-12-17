@@ -15,6 +15,14 @@ import tools.sgsol.channel4399.ApkInstallReceipt;
 
 public final class ApkEngine {
     static final String STOCK = "a612ed731a304f059bd9f66c6eb8ff2f0156938981d85d5ac5d096a637f852a1";
+    static String stockCertificate(String pkg) throws IOException {
+        return switch (pkg) {
+            case "com.sanguosha.sgsolaxiaomi.mi" -> "17d251c5e28a4f5e8ea898a6dcfaf78dc52500bac12e435e4cbcc6e19d70df78";
+            case "com.sanguosha.sgsolauc.uc" -> "c74bcef49a25da9fcfef5a6f721a58f62f19deef39ad1b9ce15be32e21445fe8";
+            case "com.gameabc.sgspad", "com.sanguosha.sgsolly.m4399", "com.yoka.sgsol.vivo" -> STOCK;
+            default -> null;
+        };
+    }
     static final String CONFIG = "assets/scripts/config.js", BASE = "assets/scripts/sgsol-toolbox-";
     static final String SCRIPT = BASE+"4399.js", LOADER = BASE+"loader.js", PANEL = BASE+"ui.html";
     static final String RECEIPT = "assets/"+ApkInstallReceipt.ASSET;
@@ -41,15 +49,20 @@ public final class ApkEngine {
         }
     }
     static String dexName(int n) { return n == 1 ? "classes.dex" : "classes"+n+".dex"; }
-    static Profile inspect(ZipFile z) throws Exception {
+    static Profile metadata(ZipFile z) throws Exception {
         Set<String> names = new HashSet<>();
         for (var it = z.entries(); it.hasMoreElements();) require(names.add(it.nextElement().getName()), "APK 中有重复条目");
         byte[] manifest = read(z, "AndroidManifest.xml", 4*MIB);
         String pkg = ApkUtils.getPackageNameFromBinaryAndroidManifest(ByteBuffer.wrap(manifest));
+        // Package identity is metadata. Compatibility comes from the scripts and DEX below.
+        require(pkg != null && pkg.matches("[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+"), "无效的 Android 应用 ID");
         String channel = switch (pkg) {
             case "com.sanguosha.sgsolly.m4399" -> "4399";
             case "com.gameabc.sgspad" -> "官服";
-            default -> throw new IOException("不支持此包名 " + pkg + "。请选择三国杀OL的 4399 或官服完整原包。");
+            case "com.sanguosha.sgsolaxiaomi.mi" -> "小米";
+            case "com.sanguosha.sgsolauc.uc" -> "九游";
+            case "com.yoka.sgsol.vivo" -> "vivo";
+            default -> "其他渠道";
         };
         require(!names.contains(LOADER) && !names.contains(SCRIPT), "这份 APK 已装入工具箱，请选择原包重新制作。");
         require(!names.contains("assets/scripts/xiaochao-loader.js"), "这是已有小抄加载器的修改包，请选择完整渠道原包。");
@@ -66,15 +79,29 @@ public final class ApkEngine {
         }
         int code = ApkUtils.getVersionCodeFromBinaryAndroidManifest(ByteBuffer.wrap(manifest));
         if (version.isEmpty()) version = Integer.toString(code);
-        require(names.contains("assets/scripts/runtimeInit.js") && names.contains("assets/scripts/index.js"), "不支持这个版本的游戏启动结构。");
-        String config = new String(read(z, CONFIG, MIB), StandardCharsets.UTF_8);
-        require(config.contains("h5.sgs.platform.JSBridge") && !config.contains("__sgsol4399ToolboxLoaded"), "游戏脚本入口不兼容或已经修改。");
         int count = 0; while (names.contains(dexName(count+1))) count++;
-        require(count > 0 && count < 100 && names.stream().filter(n -> n.matches("classes(?:[0-9]+)?\\.dex")).count() == count,
-            "不支持这个版本的 DEX 结构。");
         return new Profile(pkg, version, code, channel, count);
     }
+    enum Identity { KNOWN_PACKAGE, KNOWN_SIGNER, UNKNOWN }
+    static Identity identity(String pkg, String sha) throws IOException {
+        String expected = stockCertificate(pkg);
+        if (expected != null) {
+            require(expected.equals(sha), "渠道签名与已核对的发行证书不符，请使用渠道原包。");
+            return Identity.KNOWN_PACKAGE;
+        }
+        return Set.of(STOCK,stockCertificate("com.sanguosha.sgsolaxiaomi.mi"),stockCertificate("com.sanguosha.sgsolauc.uc")).contains(sha)
+            ? Identity.KNOWN_SIGNER : Identity.UNKNOWN;
+    }
+    static void scripts(ZipFile z, Identity id) throws IOException {
+        if (id != Identity.KNOWN_PACKAGE)
+            require(z.getEntry("assets/scripts/runtimeInit.js")!=null && z.getEntry("assets/scripts/index.js")!=null,
+                "不支持这个版本的游戏启动结构。");
+        String config = new String(read(z, CONFIG, MIB), StandardCharsets.UTF_8);
+        require(config.contains("h5.sgs.platform.JSBridge") && !config.contains("__sgsol4399ToolboxLoaded"), "游戏脚本入口不兼容或已经修改。");
+    }
     static String[] startupDex(ZipFile z, Profile p) throws IOException {
+        require(p.count > 0 && p.count < 100 && z.stream().filter(e -> e.getName().matches("classes(?:[0-9]+)?[.]dex")).count() == p.count,
+            "不支持这个版本的 DEX 结构。");
         String found = null, appDex=null;
         var required = new HashSet<>(List.of("Lh5/sgs/platform/MainActivity;", "Lcom/gs/sdk/GSSDK;", "Llayaair/game/browser/ConchJNI;"));
         for (int i=1; i<=p.count; i++) {
@@ -106,17 +133,39 @@ public final class ApkEngine {
     }
     static void say(String s) { System.out.println(s); System.out.flush(); }
     static void describe(Profile p) { say("识别为 " + p.channel+"　版本 "+p.version+"（"+p.code+"）　"+p.pkg); }
+    static String[] check(Path apk, ZipFile z, Profile p, String requested, boolean building) throws Exception {
+        require(requested==null || requested.equals(p.pkg),"来源与原包渠道不一致。");
+        say("正在验证渠道原包签名…");
+        String actual=digest(certificate(apk).getEncoded());
+        Identity id=identity(p.pkg,actual);
+        if (id==Identity.KNOWN_PACKAGE) describe(p);
+        scripts(z,id);
+        if (id==Identity.KNOWN_SIGNER) {
+            describe(p);
+            say("新包名，已匹配发行证书和游戏脚本。");
+        }
+        // Every build must verify the actual patch targets, including pinned channels.
+        if (id!=Identity.UNKNOWN && !building) return null;
+        String[] targets=startupDex(z,p);
+        if (id==Identity.UNKNOWN) {
+            describe(p);
+            say("未收录的渠道发行证书，需自行核对来源。证书 SHA-256 " + actual);
+            if (building) {
+                say("@channel " + p.pkg + " " + actual);
+                require(System.in.read()==1,"未确认新渠道证书，已停止制作。命令行请核实后添加 --trust-sha256 指纹。");
+            }
+        }
+        return targets;
+    }
     static void build(Path apk, Path dest) throws Exception {
         require(!Files.exists(dest, LinkOption.NOFOLLOW_LINKS) && !apk.equals(dest), "输出已存在，请选择新文件。原包及已有成品不会被覆盖。");
         Path parent = dest.getParent();
         require(parent != null && Files.isDirectory(parent), "输出目录不存在。");
         try (ZipFile z = new ZipFile(apk.toFile())) {
-            var p = inspect(z);
-            describe(p);
-            say("正在验证渠道原包签名…");
-            require(STOCK.equals(digest(certificate(apk).getEncoded())), "渠道签名与已核对的发行证书不符，请使用渠道原包。");
+            Profile p=metadata(z);
+            String[] targets=check(apk,z,p,null,true);
             require(Files.getFileStore(parent).getUsableSpace() >= 2L*Files.size(apk)+64L*MIB, "输出磁盘空间不足，至少需预留两份 APK 加 64 MB。");
-            String[] targets=startupDex(z,p); String target=targets[0];
+            String target=targets[0];
             var release=latest();
             long verifiedAt=System.currentTimeMillis();
             byte[] receipt=ApkInstallReceipt.create(verifiedAt,release);
@@ -178,10 +227,9 @@ public final class ApkEngine {
             }
             var in = Path.of(args[1]).toRealPath();
             if (args[0].equals("inspect") && args.length == 2) {
-                try (var z = new ZipFile(in.toFile())) { describe(inspect(z)); }
+                try (var z = new ZipFile(in.toFile())) { check(in,z,metadata(z),null,false); }
             } else if(args[0].equals("stock") && args.length==3){
-                try(var z=new ZipFile(in.toFile())){var p=inspect(z); require(args[2].equals(p.pkg),"来源与原包渠道不一致。");describe(p);}
-                require(STOCK.equals(digest(certificate(in).getEncoded())),"APK 未通过渠道发行证书校验。");
+                try (var z = new ZipFile(in.toFile())) { check(in,z,metadata(z),args[2],false); }
             } else if (args[0].equals("build") && args.length == 3) build(in,Path.of(args[2]).toAbsolutePath().normalize());
             else throw new IOException("参数有误");
         } catch (ZipException e) {

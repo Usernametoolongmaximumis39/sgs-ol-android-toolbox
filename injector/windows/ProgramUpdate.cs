@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -76,9 +77,16 @@ internal sealed class ProgramUpdate
             "https://cdn.jsdelivr.net" + cdnPath, Fast + raw, Proxy + raw);
     }
 
-    // Only add hosts and concurrent streams on a direct connection. A tunnel
-    // can report DIRECT to Windows even though it already handles GitHub.
+    // This is a transport hint only. It never removes a GitHub or mirror URL.
     internal static bool Direct(params string[] urls)
+    {
+        // A stalled PAC service cannot hold up the explicit direct alternative.
+        var detection = Task.Factory.StartNew(() => IsDirect(urls), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        return detection.Wait(450) && detection.Result;
+    }
+
+    private static bool IsDirect(string[] urls)
     {
         try
         {
@@ -99,7 +107,7 @@ internal sealed class ProgramUpdate
         catch (Exception) { return false; }
     }
 
-    private static void ApplyProxy(HttpWebRequest request)
+    internal static void ApplyProxy(HttpWebRequest request)
     {
         string address = EnvironmentProxy();
         var target = request.RequestUri;
@@ -124,10 +132,11 @@ internal sealed class ProgramUpdate
         request.Proxy = configured;
     }
 
-    private static HttpWebRequest Request(string url, string accept, int timeout)
+    private static HttpWebRequest Request(string url, string accept, int timeout, bool bypass)
     {
         var request = (HttpWebRequest)WebRequest.Create(url);
-        ApplyProxy(request);
+        if (bypass) request.Proxy = null;
+        else ApplyProxy(request);
         request.Accept = accept;
         request.UserAgent = "SGSOL-Apk-Injector/" + CurrentVersion.ToString(3);
         request.Headers[HttpRequestHeader.CacheControl] = "no-cache";
@@ -159,28 +168,85 @@ internal sealed class ProgramUpdate
         catch (OperationCanceledException ex) { throw new IOException("GitHub 下载超时或已取消。", ex); }
     }
 
+    // Give a healthy path a head start. Neither an open connection nor an
+    // invalid response wins. Release the cancellation source after losers exit.
+    private static T First<T>(List<Func<CancellationToken, T>> routes, int delay, int budget, bool drainFiles = false)
+    {
+        // PAC and DNS may block before HttpWebRequest has a timeout or an
+        // Abort handler. Bound the whole phase, including the last worker.
+        var clock = Stopwatch.StartNew();
+        var stop = new CancellationTokenSource();
+        var pending = new List<Task<T>>();
+        IOException last = null;
+        int next = 0;
+        try
+        {
+            while (next < routes.Count || pending.Count != 0)
+            {
+                int remaining = budget - (int)clock.ElapsedMilliseconds;
+                if (remaining <= 0) throw new IOException("下载线路等待超时。", last);
+                if (next < routes.Count)
+                {
+                    var job = routes[next++];
+                    pending.Add(Task.Factory.StartNew(() => job(stop.Token), stop.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+                }
+                int i = Task.WaitAny(pending.ToArray(), next < routes.Count ? Math.Min(delay, remaining) : remaining);
+                if (i < 0) continue;
+                Task<T> done = pending[i];
+                pending.RemoveAt(i);
+                try { return done.GetAwaiter().GetResult(); }
+                catch (IOException ex) { last = ex; }
+                catch (OperationCanceledException ex) { last = new IOException("下载超时。", ex); }
+            }
+            throw new IOException("所有下载线路均未返回有效文件。", last);
+        }
+        finally
+        {
+            stop.Cancel();
+            if (pending.Count == 0) stop.Dispose();
+            else
+            {
+                var cleanup = Task.Factory.ContinueWhenAll(pending.ToArray(), tasks => {
+                    foreach (var task in tasks) if (task.IsFaulted) GC.KeepAlive(task.Exception);
+                    stop.Dispose();
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                // Allow aborted transfers to close their handles before the
+                // installer removes its staging directory or exits.
+                if (drainFiles) cleanup.Wait(750);
+            }
+        }
+    }
+
+    private static bool[] Modes(bool direct)
+    {
+        return direct ? new[] { true } : new[] { false, true };
+    }
+
+    internal delegate ProgramUpdate ReadInfo(string url, string accept, int timeout, bool bypass, CancellationToken stop);
+
     internal static ProgramUpdate Check()
     {
         return Check(Direct(Manifest, Contents, Latest), ReadRelease);
     }
 
     // Only first-party endpoints may supply the digest used to install an EXE.
-    internal static ProgramUpdate Check(bool direct, Func<string, string, int, ProgramUpdate> read)
+    internal static ProgramUpdate Check(bool direct, ReadInfo read)
     {
-        if (direct)
-        {
-            try { return read(Contents, "application/vnd.github.raw+json", 4000); }
-            catch (IOException) { }
-        }
-        try { return read(Manifest, "application/json", 15000); }
-        catch (IOException) { return read(Latest, "application/vnd.github+json", 15000); }
+        var jobs = new List<Func<CancellationToken, ProgramUpdate>>();
+        foreach (string url in new[] { Contents, Manifest, Latest })
+            foreach (bool bypass in Modes(direct))
+                jobs.Add(stop => read(url, url == Contents ? "application/vnd.github.raw+json" :
+                    url == Latest ? "application/vnd.github+json" : "application/json", 10000, bypass, stop));
+        return First(jobs, 250, 13000);
     }
 
-    private static ProgramUpdate ReadRelease(string url, string accept, int timeout)
+    private static ProgramUpdate ReadRelease(string url, string accept, int timeout, bool bypass, CancellationToken stop)
     {
-        var request = Request(url, accept, timeout);
+        var request = Request(url, accept, timeout, bypass);
         string json = null;
-        using (var deadline = new CancellationTokenSource(timeout))
+        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop))
+        {
+            deadline.CancelAfter(timeout);
             ReadResponse(request, deadline.Token, reply =>
             {
                 if (reply.StatusCode != HttpStatusCode.OK || reply.ContentLength > MaxReleaseJson)
@@ -193,6 +259,7 @@ internal sealed class ProgramUpdate
                     json = new string(data, 0, count);
                 }
             });
+        }
         try { return Parse(json, CurrentVersion); }
         catch (ArgumentException ex) { throw new IOException("GitHub 发布信息格式无效。", ex); }
         catch (InvalidOperationException ex) { throw new IOException("GitHub 发布信息格式无效。", ex); }
@@ -247,16 +314,23 @@ internal sealed class ProgramUpdate
 
     private string TagApi { get { return Api + "releases/tags/v" + Version.ToString(3); } }
 
-    private string AssetEndpoint(Func<string, string, int, ProgramUpdate> read)
+    private string AssetEndpoint(bool direct, ReadInfo read)
     {
         if (assetApi != null) return assetApi;
         // The static manifest is built before the ZIP is uploaded, so it has
         // no asset ID. The tag lookup may add a route but never change the proof.
         try
         {
-            var tag = read(TagApi, "application/vnd.github+json", 3500);
-            if (tag != null && tag.assetUrl == assetUrl && tag.archiveSize == archiveSize &&
-                string.Equals(tag.sha256, sha256, StringComparison.OrdinalIgnoreCase)) return tag.assetApi;
+            var jobs = new List<Func<CancellationToken, string>>();
+            foreach (bool bypass in Modes(direct))
+                jobs.Add(stop => {
+                    var tag = read(TagApi, "application/vnd.github+json", 3500, bypass, stop);
+                    if (tag == null || tag.assetApi == null || tag.assetUrl != assetUrl || tag.archiveSize != archiveSize ||
+                        !string.Equals(tag.sha256, sha256, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("发布信息与更新清单不符。");
+                    return tag.assetApi;
+                });
+            return First(jobs, 250, 4500);
         }
         catch (IOException) { }
         return null;
@@ -273,13 +347,13 @@ internal sealed class ProgramUpdate
 
     // Never turn a redirect, a signed URL or metadata returned by a public
     // node into another candidate. Only the fixed release URL may be prefixed.
-    private void Transfer(string url, long first, long last, Stream output, CancellationToken cancel)
+    private void Transfer(string url, long first, long last, Stream output, bool bypass, CancellationToken cancel)
     {
         bool partial = first != 0 || last != archiveSize - 1;
         int timeout = url == assetUrl ? 15000 : 5000;
         for (int hop = 0; ; hop++)
         {
-            var request = Request(url, "application/octet-stream", timeout);
+            var request = Request(url, "application/octet-stream", timeout, bypass);
             request.Headers[HttpRequestHeader.AcceptEncoding] = "identity";
             if (partial)
             {
@@ -326,13 +400,26 @@ internal sealed class ProgramUpdate
         if (remaining != 0) throw new IOException("更新包下载不完整。");
     }
 
-    internal delegate void TransferPart(string url, long first, long last, Stream output, CancellationToken stop);
+    internal delegate void TransferPart(string url, long first, long last, Stream output, bool bypass, CancellationToken stop);
 
-    private void DownloadFrom(string destination, string url, int streams, TransferPart transfer)
+    private static void DiscardPart(string path)
     {
-        using (var stop = new CancellationTokenSource(url == assetUrl ? 300000 : 90000))
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void DownloadFrom(string destination, string url, int streams, TransferPart transfer, bool bypass, CancellationToken cancel)
+    {
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel))
         {
-            using (var file = File.Create(destination)) file.SetLength(archiveSize);
+            stop.CancelAfter(url == assetUrl ? 300000 : 90000);
+            cancel.ThrowIfCancellationRequested();
+            using (var file = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.Delete))
+            {
+                cancel.ThrowIfCancellationRequested();
+                file.SetLength(archiveSize);
+            }
             try
             {
                 Parallel.For(0, streams, i =>
@@ -340,10 +427,10 @@ internal sealed class ProgramUpdate
                     long first = archiveSize * i / streams, last = archiveSize * (i + 1) / streams - 1;
                     try
                     {
-                        using (var part = new FileStream(destination, FileMode.Open, FileAccess.Write, FileShare.Write))
+                        using (var part = new FileStream(destination, FileMode.Open, FileAccess.Write, FileShare.Write | FileShare.Delete))
                         {
                             part.Position = first;
-                            transfer(url, first, last, part, stop.Token);
+                            transfer(url, first, last, part, bypass, stop.Token);
                         }
                     }
                     catch { stop.Cancel(); throw; }
@@ -351,34 +438,60 @@ internal sealed class ProgramUpdate
             }
             catch (AggregateException ex)
             {
-                ex.Handle(e => e is IOException);
+                ex.Handle(e => e is IOException || e is OperationCanceledException || e is ObjectDisposedException);
                 throw new IOException("GitHub 更新包下载失败。", ex);
             }
         }
-        using (var file = File.OpenRead(destination)) Verify(file);
+        using (var file = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)) Verify(file);
     }
 
-    internal void Download(string destination, bool direct, Func<string, string, int, ProgramUpdate> read, TransferPart transfer)
+    internal void Download(string destination, bool direct, ReadInfo read, TransferPart transfer)
     {
         var urls = new List<string>();
-        if (direct)
-        {
-            string api = AssetEndpoint(read);
-            if (api != null) urls.Add(api);
-            urls.Add(Fast + assetUrl);
-            urls.Add(Proxy + assetUrl);
-        }
+        string api = AssetEndpoint(direct, read);
+        if (api != null) urls.Add(api);
+        urls.Add(Fast + assetUrl);
+        urls.Add(Proxy + assetUrl);
         urls.Add(assetUrl);
+        var jobs = new List<Func<CancellationToken, bool>>();
+        var gate = new object();
+        bool published = false;
+        int splitting = 0;
         foreach (string url in urls)
-        {
-            if (direct && archiveSize >= RangeThreshold)
-            {
-                try { DownloadFrom(destination, url, Parts, transfer); return; }
-                catch (IOException) { } // Ignored or inconsistent ranges: retry the same host once.
-            }
-            try { DownloadFrom(destination, url, 1, transfer); return; }
-            catch (IOException) { if (url == assetUrl) throw; }
-        }
+            foreach (bool bypass in Modes(direct))
+                jobs.Add(stop => {
+                    // Parallel candidates must never write to the same file.
+                    string path = destination + "." + Guid.NewGuid().ToString("N") + ".part";
+                    // Mark losing files for deletion even if an OS proxy
+                    // lookup is still blocking when the process exits.
+                    using (stop.Register(() => DiscardPart(path)))
+                    try
+                    {
+                        bool complete = false;
+                        if (bypass && archiveSize >= RangeThreshold && Interlocked.CompareExchange(ref splitting, 1, 0) == 0)
+                        {
+                            try { DownloadFrom(path, url, Parts, transfer, bypass, stop); complete = true; }
+                            catch (IOException) { } // Retry the same host as one full GET.
+                            finally { Interlocked.Exchange(ref splitting, 0); }
+                        }
+                        if (!complete) DownloadFrom(path, url, 1, transfer, bypass, stop);
+                        lock (gate)
+                        {
+                            stop.ThrowIfCancellationRequested();
+                            if (!published)
+                            {
+                                if (File.Exists(destination)) File.Replace(path, destination, null);
+                                else File.Move(path, destination);
+                                published = true;
+                            }
+                        }
+                        return true;
+                    }
+                    finally { DiscardPart(path); }
+                });
+        // Include time for the final GitHub URL to fall back from four
+        // ranges to one full stream (each can take up to five minutes).
+        First(jobs, 1800, 620000, true);
     }
 
     internal string Install(string versionsFolder, string existingPlatformTools)

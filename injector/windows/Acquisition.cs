@@ -13,7 +13,14 @@ using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
 internal static partial class Acquisition {
-    internal const string Official="com.gameabc.sgspad", Channel="com.sanguosha.sgsolly.m4399";
+    internal const string Official="com.gameabc.sgspad", Channel="com.sanguosha.sgsolly.m4399", Xiaomi="com.sanguosha.sgsolaxiaomi.mi", UC="com.sanguosha.sgsolauc.uc";
+    static bool ValidPackage(string pkg) {
+        return pkg != null && Regex.IsMatch(pkg, @"\A[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+\z");
+    }
+    internal static string ChannelName(string pkg) {
+        return pkg==Official?"官服":pkg==Channel?"4399":pkg==Xiaomi?"小米":pkg==UC?"九游":
+            pkg=="com.yoka.sgsol.vivo"?"vivo":pkg;
+    }
     const string Cdn="https://oldownload.sanguosha.com/download/";
 
     static void Require(bool v,string msg){if(!v)throw new IOException(msg);}
@@ -93,7 +100,7 @@ internal static partial class Acquisition {
             !path.Split('/').Contains(".."),"安卓返回的安装包路径无效。");return path;
     }
     internal static void Pull(string serial,string pkg,string dest,Action<string> log){
-        Require(SerialOk(serial) && (pkg==Official||pkg==Channel),"设备或渠道参数无效。");
+        Require(SerialOk(serial) && ValidPackage(pkg),"设备或渠道参数无效。");
         Require(Devices(log).ContainsKey(serial),"设备未连接或未授权，请在设备上确认调试授权。");
         string remote=OnlyApk(Cmd("-s "+Modifier.Quote(serial)+" shell pm path "+pkg,10));
         Acquire(dest,pkg,log,delegate(string temp){
@@ -101,12 +108,28 @@ internal static partial class Acquisition {
             Cmd("-s "+Modifier.Quote(serial)+" pull "+Modifier.Quote(remote)+" "+Modifier.Quote(temp),900);
         });
     }
-    static HttpWebResponse Web(string url){
+    static HttpWebResponse Connect(string url,bool bypass){
         var r=(HttpWebRequest)WebRequest.Create(url); r.AllowAutoRedirect=false;r.Timeout=18000;r.ReadWriteTimeout=30000;
+        if(bypass)r.Proxy=null;else ProgramUpdate.ApplyProxy(r);
         r.UserAgent="SgsOlToolbox-APK/2";r.Headers[HttpRequestHeader.CacheControl]="no-cache"; r.AutomaticDecompression=DecompressionMethods.None;
-        var response=(HttpWebResponse)r.GetResponse();
+        HttpWebResponse response;
+        try{response=(HttpWebResponse)r.GetResponse();}
+        catch(WebException e){if(e.Response!=null)e.Response.Dispose();throw new IOException("官网连接失败。",e);}
         if(response.StatusCode!=HttpStatusCode.OK){response.Dispose();throw new IOException("官网返回异常状态。");}
         return response;
+    }
+    static HttpWebResponse Web(string url,bool bypass){
+        if(bypass)return Connect(url,true);
+        // Wait for headers only. A stuck PAC resolver may run before the
+        // request timeout starts. Never read the APK on two paths at once.
+        var opening=Task.Factory.StartNew(()=>Connect(url,false),System.Threading.CancellationToken.None,
+            TaskCreationOptions.LongRunning,TaskScheduler.Default);
+        if(Task.WaitAny(new Task[]{opening},10000)>=0)return opening.GetAwaiter().GetResult();
+        opening.ContinueWith(t=>{
+            if(t.IsFaulted)GC.KeepAlive(t.Exception);
+            else if(t.Status==TaskStatus.RanToCompletion)t.Result.Dispose();
+        },TaskScheduler.Default);
+        throw new IOException("官网代理连接超时。");
     }
     internal static string OfficialVersion(string json){
         var root=Json.DeserializeObject(json) as Dictionary<string,object>;
@@ -119,20 +142,36 @@ internal static partial class Acquisition {
             }}
         throw new IOException("官网下载清单中没有官服安卓版。");
     }
+    static string ReadOfficialVersion(string url,bool bypass){
+        using(var r=Web(url,bypass))using(var input=r.GetResponseStream())using(var ms=new MemoryStream()){
+            byte[] b=new byte[4096];int n;while((n=input.Read(b,0,b.Length))>0){Require(ms.Length+n<=65536,"官网清单过大");ms.Write(b,0,n);}
+            try{return OfficialVersion(Encoding.UTF8.GetString(ms.ToArray()));}
+            catch(ArgumentException e){throw new IOException("官网清单格式无效。",e);}
+            catch(InvalidOperationException e){throw new IOException("官网清单格式无效。",e);}
+        }
+    }
+    // Game files stay on the publisher's own CDN. Never race duplicate multi-GB APKs.
+    internal static T OfficialRoute<T>(string url,Action<string> log,Func<bool,T> attempt){
+        if(ProgramUpdate.Direct(url))return attempt(true);
+        try{return attempt(false);}
+        catch(IOException){log("官网连接或文件校验失败，正在尝试直连…");return attempt(true);}
+    }
     internal static void OfficialDownload(string dest,Action<string> log){
         Require(!File.Exists(dest),"输出文件已存在，请另选文件名。");
-        string v;using(var r=Web(Cdn+"config.json?t="+DateTimeOffset.UtcNow.ToUnixTimeSeconds()))using(var input=r.GetResponseStream())using(var ms=new MemoryStream()){
-            byte[] b=new byte[4096];int n;while((n=input.Read(b,0,b.Length))>0){Require(ms.Length+n<=65536,"官网清单过大");ms.Write(b,0,n);}v=OfficialVersion(Encoding.UTF8.GetString(ms.ToArray()));
-        }
+        string config=Cdn+"config.json?t="+DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        string v=OfficialRoute(config,log,bypass=>ReadOfficialVersion(config,bypass));
         string url=Cdn+"g/yoka.game_g_android_"+v+".apk";log("官网下载　v"+v+"　"+url);
-        Acquire(dest,Official,log,delegate(string temp){
-            using(var r=Web(url))using(var input=r.GetResponseStream())using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
-                long size=r.ContentLength,limit=4294967295L;Require(size<=limit && size!=0,"官网返回的安装包大小无效。");
-                var buf=new byte[256*1024];int count;long total=0,next=0;
-                while((count=input.Read(buf,0,buf.Length))>0){total+=count;Require(total<=limit,"下载超过安装包大小限制。");
-                    output.Write(buf,0,count);if(total>=next){log("已下载 "+total/1048576+" MiB"+(size>0?" / "+size/1048576+" MiB":""));next=total+64*1048576;}}
-                Require(total>0 && (size<0 || total==size),"官网下载中断，安装包不完整。");
-            }
+        OfficialRoute(url,log,bypass=>{
+            Acquire(dest,Official,log,delegate(string temp){
+                using(var r=Web(url,bypass))using(var input=r.GetResponseStream())using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                    long size=r.ContentLength,limit=4294967295L;Require(size<=limit && size!=0,"官网返回的安装包大小无效。");
+                    var buf=new byte[256*1024];int count;long total=0,next=0;
+                    while((count=input.Read(buf,0,buf.Length))>0){total+=count;Require(total<=limit,"下载超过安装包大小限制。");
+                        output.Write(buf,0,count);if(total>=next){log("已下载 "+total/1048576+" MiB"+(size>0?" / "+size/1048576+" MiB":""));next=total+64*1048576;}}
+                    Require(total>0 && (size<0 || total==size),"官网下载中断，安装包不完整。");
+                }
+            });
+            return true;
         });
     }
     static void Acquire(string dest,string pkg,Action<string> log,Action<string> transfer){
@@ -153,7 +192,7 @@ internal static partial class Acquisition
         public override string ToString()
         {
             return string.Format("[{0}] {1}  ·  {2}  ·  {3}",
-                Transport ?? "设备", Label, Package == Official ? "官服" : "4399", Serial);
+                Transport ?? "设备", Label, ChannelName(Package), Serial);
         }
     }
 
@@ -552,7 +591,26 @@ internal static partial class Acquisition
             string label = EmulatorLabel(entry, ports);
             int previous = found.Count;
             bool probesCompleted = true;
-            foreach (string package in new string[] { Official, Channel })
+            // Filter on-device. Only matching package IDs are returned, never unrelated APKs.
+            const string known = Official+"|"+Channel+"|"+Xiaomi+"|"+UC+"|com.yoka.sgsol.vivo";
+            string scan = @"if ! command -v unzip >/dev/null; then pm list packages -3 | cut -c9- | grep -Ex '(" + known.Replace(".", "[.]") + @")'; exit 0; fi; " +
+                @"pm list packages -3 -f | while IFS= read -r line; do " +
+                @"file=${line#package:}; file=${file%=*}; " +
+                @"entries=$(unzip -l ""$file"" 2>/dev/null | grep -E ' assets/scripts/(config[.]js|runtimeInit[.]js|index[.]js|sgsol-toolbox-loader[.]js|xiaochao-loader[.]js)$'); " +
+                @"case ""$entries"" in *-loader.js*) continue;; esac; " +
+                @"case ""${line##*=}"" in " + known + @") echo ""${line##*=}""; continue;; esac; " +
+                @"[ ""$(echo ""$entries"" | grep -c ' assets/scripts/')"" = 3 ] || continue; " +
+                @"unzip -p ""$file"" assets/scripts/config.js 2>/dev/null | head -c 1048576 | grep -qF 'h5.sgs.platform.JSBridge' && echo ""${line##*=}""; done; exit 0";
+            string installed = ScanProbe<string>(delegate {
+                return Run(adb, "-s " + entry.Serial + " shell " + scan.Replace("\"", "\\\""), 60, false);
+            }, null, "扫描游戏脚本入口（设备需支持 unzip）", emit);
+            if (installed == null) {
+                emit("无法扫描游戏结构，请直接选择 APK 或按完整包名拉取。");
+                continue;
+            }
+            var packages = installed.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)
+                .Select(row => row.Trim()).Where(ValidPackage).Distinct();
+            foreach (string package in packages)
             {
                 string raw = ScanProbe<string>(delegate
                 {
@@ -585,7 +643,7 @@ internal static partial class Acquisition
 
             if (found.Count == previous)
                 emit("[" + entry.Transport + "] " + label + " (" + entry.Serial + ")" +
-                    " 已连接，但未检测到三国杀OL 官服或 4399 完整安装包。");
+                    " 已连接，但未检测到三国杀OL 完整安装包。");
             if (bootId != Guid.Empty && probesCompleted)
                 seenBoot.Add(bootId);
         }

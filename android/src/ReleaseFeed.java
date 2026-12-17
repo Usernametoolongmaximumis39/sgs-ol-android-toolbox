@@ -7,6 +7,7 @@ import java.security.*;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.*;
 import javax.net.ssl.HttpsURLConnection;
 
@@ -22,7 +23,9 @@ public final class ReleaseFeed {
     private static final String[] BASE = { RAW, API, "https://fastly.jsdelivr.net"+CDN_PATH,
         "https://cdn.jsdelivr.net"+CDN_PATH, "https://ghfast.top/"+RAW, "https://gh-proxy.com/"+RAW };
     private static final String[] ROUTES = {"GitHub Raw","GitHub API","Fastly jsDelivr","jsDelivr","ghfast.top","gh-proxy.com"};
-    private static final int[] MANIFESTS = {1,0,2,3,4,5}, DIRECT = {1,2,3,4,5,0}, MANAGED = {0,1};
+    // A fresh GitHub response can confirm a cached signature. CDN manifests
+    // are only hints. Keep the original Raw address as the last retry.
+    private static final int[] MANIFESTS = {1,0,2,4,3,5,0}, FILES = {2,4,3,5,1,0};
     private static final int RANGE_THRESHOLD = 512 * 1024, PARTS = 4;
     private static final String PREFIX = "SGS4399-TOOLBOX-1:";
     static final String UPDATE_SPKI = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqAGO0x6fMdtt0UOf1DhmlnvhMqsZHpnLqjY3qcDlogzY/9J+Pi6xdvatCZZPlD7y4q0FGAmDB2iQazrNwrtC1tAzwMXvGzoyEQGPP/Wzs1wwhJAUHU2O+WFYQK6yxqz5uCh6nWz6uOfL+NB4ypCIcXVGzAEm4CSisuKTbHWrVJAnwXywFDftCUuS5Fv9eLXcjVlOrGxpAxTh0aQ5E0tJMon5Jk+G7fLN3cCpAxiQ8iqcxgr6Ib/xuRENgCY9/qhu+ZOXgRTG+JvuOjq3S88Lo2vfDwf6ngA3XGIa3cEtcfGTYEtE3SvmiU2QrwNBPw68ApxI22eRhSRgpNf7hKHFAwIDAQAB";
@@ -152,11 +155,17 @@ public final class ReleaseFeed {
                 NetworkInterface n=e.nextElement();
                 if(n.isUp() && TUNNEL.matcher(n.getName()+" "+n.getDisplayName()).find())return true;
             }
-            for(int route:DIRECT) for(String file:new String[]{"update.json",FILE+".sig",FILE}){
-                URI uri=URI.create(address(route,file));
-                if(systemProxy(uri) || environmentProxy(uri,System.getenv())!=null)return true;
-            }
-            return false;
+            if(setting(System.getenv(),"HTTPS_PROXY")!=null || setting(System.getenv(),"HTTP_PROXY")!=null ||
+                setting(System.getenv(),"ALL_PROXY")!=null)return true;
+            FutureTask<Boolean> scan=new FutureTask<>(()->{
+                for(int route:FILES)if(systemProxy(URI.create(address(route,FILE))))return true;
+                return false;
+            });
+            Thread t=new Thread(scan,"Toolbox-GitHub-PAC");t.setDaemon(true);t.start();
+            try {return scan.get(400,TimeUnit.MILLISECONDS);}
+            finally {scan.cancel(true);}
+        } catch(InterruptedException interrupted){
+            Thread.currentThread().interrupt();return true;
         } catch(Exception unknown){return true;}
     }
     private static HttpsURLConnection open(URI uri) throws IOException {
@@ -164,24 +173,20 @@ public final class ReleaseFeed {
         URL url=uri.toURL();
         return (HttpsURLConnection)(proxy==null?url.openConnection():url.openConnection(proxy));
     }
+    private static HttpsURLConnection direct(URI uri) throws IOException {
+        return (HttpsURLConnection)uri.toURL().openConnection(Proxy.NO_PROXY);
+    }
 
     interface Open { HttpsURLConnection connect(URI uri) throws IOException; }
     static final class Network implements Source {
         private final boolean managed;
         private final Open opener;
-        private long nodeDeadline;
+        private final AtomicBoolean splitting=new AtomicBoolean();
         Network(boolean managed,Open opener){this.managed=managed;this.opener=opener;}
 
-        // Keep the final unmodified Raw request on a separate budget.
-        private long deadline(int route,String file){
-            long now=System.nanoTime();
-            if(route<2 && "update.json".equals(file)){
-                nodeDeadline=0;
-                return now+TimeUnit.MILLISECONDS.toNanos(managed?8500:route==1?2500:4500);
-            }
-            if(route==0 || managed)return now+TimeUnit.MILLISECONDS.toNanos(file.equals(FILE)?25000:8500);
-            if(nodeDeadline==0)nodeDeadline=now+TimeUnit.SECONDS.toNanos(12);
-            return nodeDeadline;
+        // No earlier node (or signature request) can exhaust the next one's budget.
+        private static int budget(int route,boolean script){
+            return script?(route==0?25000:9000):route==0?3500:2500;
         }
         private static int remaining(long deadline) throws IOException {
             long ms=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
@@ -193,8 +198,8 @@ public final class ReleaseFeed {
             int timeout=remaining(deadline);
             HttpsURLConnection c=opener.connect(URI.create(address(route,file)));
             c.setUseCaches(false); c.setInstanceFollowRedirects(false);
-            c.setConnectTimeout(Math.min(timeout,managed || route==0?5000:2500));
-            c.setReadTimeout(managed || route==0?timeout:Math.min(timeout,2500));
+            c.setConnectTimeout(Math.min(timeout,route==0?5000:2500));
+            c.setReadTimeout(Math.min(timeout,route==0?9000:3500));
             c.setRequestProperty("User-Agent","SgsOlToolbox-Update/3");
             c.setRequestProperty("Cache-Control","no-cache");
             c.setRequestProperty("Accept-Encoding","identity");
@@ -218,13 +223,14 @@ public final class ReleaseFeed {
             return fetch(route,FILE,length,sha);
         }
         private byte[] fetch(int route,String file,int limit,String sha) throws Exception {
-            long deadline=deadline(route,file);
+            long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(budget(route,FILE.equals(file)));
             HttpsURLConnection c=request(route,file,deadline);
             try {
                 int status=c.getResponseCode(); check(status==200,"GitHub HTTP "+status);
                 if(!managed && sha!=null && limit>=RANGE_THRESHOLD && c.getContentLength()==limit &&
                         "bytes".equalsIgnoreCase(c.getHeaderField("Accept-Ranges")) &&
-                        (c.getContentEncoding()==null || "identity".equalsIgnoreCase(c.getContentEncoding()))){
+                        (c.getContentEncoding()==null || "identity".equalsIgnoreCase(c.getContentEncoding())) &&
+                        splitting.compareAndSet(false,true)){
                     String validator=c.getHeaderField("ETag");
                     if(validator==null || !validator.startsWith("\""))validator=c.getHeaderField("Last-Modified");
                     try {
@@ -232,8 +238,9 @@ public final class ReleaseFeed {
                         if(digest(joined).equals(sha))return joined;
                     } catch(IOException | ExecutionException | TimeoutException ignored){
                         // Keep the original GET alive when ranges are ignored, inconsistent, or slow.
-                    }
+                    } finally {splitting.set(false);}
                 }
+                c.setReadTimeout(Math.min(c.getReadTimeout(),remaining(deadline)));
                 return body(c,limit,deadline);
             } finally { c.disconnect(); }
         }
@@ -279,56 +286,130 @@ public final class ReleaseFeed {
     }
     static Release latest(Payload builtIn,Release saved,boolean systemManaged) throws Exception {
         boolean managed=systemManaged || managed();
-        return latest(builtIn,saved,new Network(managed,ReleaseFeed::open),managed);
+        Network system=new Network(managed,ReleaseFeed::open);
+        return managed?latest(builtIn,saved,system,new Network(false,ReleaseFeed::direct)):latest(builtIn,saved,system);
     }
-    static Release latest(Payload builtIn,Release saved,Source source) throws Exception {
-        return latest(builtIn,saved,source,false);
+
+    interface Read<T> { T verified(Source source,int route) throws Exception; }
+    private static final class Candidate {
+        final Source source;
+        final int route,path;
+        Candidate(Source source,int route,int path){this.source=source;this.route=route;this.path=path;}
+        String via(){return ROUTES[route]+(path==0?"":" · 直连");}
     }
-    static Release latest(Payload builtIn,Release saved,Source source,boolean managed) throws Exception {
-        StringBuilder errors=new StringBuilder();
-        // Ask GitHub for the tiny manifest first. A public node is never allowed to
-        // confirm a cached release. If GitHub is unreachable, its mirror is only a
-        // hint and must supply a complete, independently signed release.
-        boolean official=false;
-        String attempted=null;
-        for(int route:managed?MANAGED:MANIFESTS) {
-            if(route>=2 && official)break;
-            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
-            try {
-                byte[] bytes=source.get(route,"update.json",8192);
-                if(route<2)official=true;
-                Matcher m=MANIFEST.matcher(new String(bytes,StandardCharsets.UTF_8));
-                check(m.matches(),"GitHub 更新清单格式有误");
-                String version=m.group(1),sha=m.group(3); int length=Integer.parseInt(m.group(2));
-                check(length<MAX-1024,"清单脚本太大");
-                floor(version,sha,builtIn);if(saved!=null)floor(version,sha,saved.payload);
-                if(official && saved!=null && sha.equals(saved.payload.sha)){
+    private static List<Candidate> plan(Source[] paths,int[] routes){
+        List<Candidate> result=new ArrayList<>();
+        for(int route:routes)for(int i=0;i<paths.length;i++)result.add(new Candidate(paths[i],route,i));
+        return result;
+    }
+    static final class Result<T> {
+        final T value;
+        final String via;
+        final int route;
+        Result(T value,Candidate c){this.value=value;via=c.via();route=c.route;}
+    }
+
+    // Delay the next job only while the current one is making a healthy start.
+    // Keep untried candidates if a valid-looking manifest later fails signature
+    // verification. A stuck proxy lookup must not hold all worker slots forever.
+    private static <T> Result<T> first(List<Candidate> remaining,boolean script,Read<T> read) throws Exception {
+        ExecutorService workers=Executors.newCachedThreadPool(task->{
+            Thread t=new Thread(task,"Toolbox-GitHub-route"); t.setDaemon(true); return t;
+        });
+        CompletionService<Result<T>> completed=new ExecutorCompletionService<>(workers);
+        Map<Future<Result<T>>,Candidate> pending=new LinkedHashMap<>();
+        Map<Future<Result<T>>,Long> deadlines=new HashMap<>();
+        Queue<Candidate> todo=new ArrayDeque<>(remaining);
+        try {
+            Exception last=null;
+            while(!todo.isEmpty() || !pending.isEmpty()){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+                if(!todo.isEmpty() && pending.size()<4){
+                    Candidate c=todo.remove();
+                    Future<Result<T>> job=completed.submit(()->new Result<>(read.verified(c.source,c.route),c));
+                    pending.put(job,c);
+                    long ms=Network.budget(c.route,script)+1000;
+                    deadlines.put(job,System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(ms));
+                }
+                long wait=Collections.min(deadlines.values())-System.nanoTime();
+                if(!todo.isEmpty() && pending.size()<4)wait=Math.min(wait,TimeUnit.MILLISECONDS.toNanos(220));
+                Future<Result<T>> f=completed.poll(Math.max(0,wait),TimeUnit.NANOSECONDS);
+                if(f==null){
+                    for(Future<Result<T>> job:new ArrayList<>(pending.keySet())){
+                        if(deadlines.get(job)>System.nanoTime())continue;
+                        job.cancel(true);deadlines.remove(job);
+                        Candidate c=pending.remove(job);remaining.remove(c);
+                        last=new SocketTimeoutException(c.via()+" 超时");
+                    }
+                    continue;
+                }
+                Candidate c=pending.remove(f);
+                if(c==null)continue;
+                deadlines.remove(f);remaining.remove(c);
+                try { return f.get(); }
+                catch(ExecutionException failure){
+                    Throwable cause=failure.getCause();
+                    if(cause instanceof InterruptedException)throw (InterruptedException)cause;
+                    if(cause instanceof Error)throw (Error)cause;
+                    last=new IOException(c.via()+" "+cause.getMessage(),cause);
+                }
+            }
+            throw last==null?new IOException("所有线路均不可用"):last;
+        } finally { workers.shutdownNow(); }
+    }
+
+    private static final class Manifest {
+        final String version,sha;
+        final int length;
+        Manifest(byte[] bytes,Payload builtIn,Release saved)throws IOException{
+            Matcher m=MANIFEST.matcher(new String(bytes,StandardCharsets.UTF_8));
+            check(m.matches(),"GitHub 更新清单格式有误");
+            version=m.group(1);sha=m.group(3);length=Integer.parseInt(m.group(2));
+            check(length<MAX-1024,"清单脚本太大");
+            floor(version,sha,builtIn);
+            if(saved!=null){
+                floor(version,sha,saved.payload);
+                if(sha.equals(saved.payload.sha))
                     check(saved.payload.js.length==length && saved.payload.version.equals(version),"清单与已有脚本身份不同");
-                    saved.via=ROUTES[route];return saved;
+            }
+        }
+    }
+
+    static Release latest(Payload builtIn,Release saved,Source... paths) throws Exception {
+        StringBuilder errors=new StringBuilder();
+        Set<String> attempted=new HashSet<>();
+        List<Candidate> manifests=plan(paths,MANIFESTS);
+        while(!manifests.isEmpty()){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            int route=manifests.get(0).route;
+            try {
+                Result<Manifest> result=first(manifests,false,(source,r)->
+                    new Manifest(source.get(r,"update.json",8192),builtIn,saved));
+                Manifest m=result.value;
+                route=result.route;
+                if(route<2 && saved!=null && m.sha.equals(saved.payload.sha)){
+                    saved.via=result.via; return saved;
                 }
-                // Main may change between reading a manifest and obtaining the signed bytes.
-                // Recheck the other GitHub manifest once, without re-fetching an identical release.
-                if(official){
-                    String identity=version+"/"+sha+"/"+length;
-                    if(identity.equals(attempted))break;
-                    attempted=identity;
-                }
-                // Keep using the system connection. If Raw is unavailable, retry on the
-                // official API without sending traffic to public nodes or splitting the file.
-                int[] candidates=managed?(route==0?MANAGED:new int[]{1}):official?DIRECT:new int[]{route};
-                for(int via:candidates) try {
-                    if(Thread.currentThread().isInterrupted())throw new InterruptedException();
-                    byte[] head=source.get(via,FILE+".sig",1024);
+                // Mirror metadata cannot confirm the cache or authorize code.
+                // A changed branch gets a fresh attempt for each distinct identity.
+                if(!attempted.add(m.version+"/"+m.sha+"/"+m.length))continue;
+                Result<byte[]> script=first(plan(paths,FILES),true,(source,r)->{
+                    byte[] js=source.script(r,m.length,m.sha);
+                    check(js.length==m.length && digest(js).equals(m.sha),"脚本大小或摘要不匹配");
+                    return js;
+                });
+                Result<Release> signed=first(plan(paths,FILES),false,(source,r)->{
+                    byte[] head=source.get(r,FILE+".sig",1024);
                     check(head.length>1 && head.length<1024 && head[head.length-1]==10,"签名文件不匹配");
-                    byte[] js=source.script(via,length,sha);
-                    check(js.length==length && digest(js).equals(sha),"脚本大小或摘要不匹配");
+                    byte[] js=script.value;
                     byte[] joined=Arrays.copyOf(head,head.length+js.length);
                     System.arraycopy(js,0,joined,head.length,js.length);
-                    Release r=verify(joined);
-                    check(r.payload.version.equals(version) && r.payload.sha.equals(sha),"脚本版本与清单不符");
-                    r.via=ROUTES[via];return r;
-                } catch(InterruptedException e){throw e;}
-                  catch(Exception e){failure(errors,via,e);}
+                    Release release=verify(joined);
+                    check(release.payload.version.equals(m.version) && release.payload.sha.equals(m.sha),"脚本版本与清单不符");
+                    return release;
+                });
+                signed.value.via=script.via;
+                return signed.value;
             } catch(InterruptedException e){throw e;}
               catch(Exception e){failure(errors,route,e);}
         }

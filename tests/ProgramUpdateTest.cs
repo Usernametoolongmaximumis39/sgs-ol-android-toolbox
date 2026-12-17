@@ -54,9 +54,9 @@ internal static class ProgramUpdateTest
         var release = Release(Data);
         var asset = Release(Data, 123);
         var urls = new List<string>();
-        Func<string, string, int, ProgramUpdate> fail = (url, accept, timeout) =>
+        ProgramUpdate.ReadInfo fail = (url, accept, timeout, bypass, stop) =>
         {
-            urls.Add(url);
+            lock (urls) urls.Add(url + (bypass ? "" : "#proxy"));
             if (url == Api + "releases/latest") return asset;
             throw new IOException();
         };
@@ -64,7 +64,18 @@ internal static class ProgramUpdateTest
         Assert(urls.SequenceEqual(new[] { Api + "contents/release/injector-update.json?ref=main", Raw, Api + "releases/latest" }));
         urls.Clear();
         Assert(ProgramUpdate.Check(false, fail) == asset);
-        Assert(urls.SequenceEqual(new[] { Raw, Api + "releases/latest" }));
+        string contents = Api + "contents/release/injector-update.json?ref=main";
+        Assert(urls.SequenceEqual(new[] { contents + "#proxy", contents, Raw + "#proxy", Raw, Api + "releases/latest#proxy" }));
+        using (var cancelled = new ManualResetEventSlim())
+        {
+            Assert(ProgramUpdate.Check(false, (url, accept, timeout, bypass, stop) => {
+                Assert(url == contents && accept == "application/vnd.github.raw+json");
+                if (bypass) return asset;
+                if (stop.WaitHandle.WaitOne(2000)) cancelled.Set();
+                throw new IOException();
+            }) == asset);
+            Assert(cancelled.Wait(2000));
+        }
         string previous = Environment.GetEnvironmentVariable("HTTPS_PROXY");
         try
         {
@@ -97,11 +108,11 @@ internal static class ProgramUpdateTest
         try
         {
             urls.Clear();
-            release.Download(path, true, (url, accept, timeout) =>
+            release.Download(path, true, (url, accept, timeout, direct, cancel) =>
             {
                 Assert(url == Api + "releases/tags/v1.2.3");
                 return asset;
-            }, (url, first, last, output, stop) =>
+            }, (url, first, last, output, bypass, stop) =>
             {
                 Assert(url == Api + "releases/assets/123");
                 lock (urls) urls.Add(first + "-" + last);
@@ -111,11 +122,33 @@ internal static class ProgramUpdateTest
                 urls.Contains((i * Data.Length / 4) + "-" + ((i + 1) * Data.Length / 4 - 1))));
             Assert(File.ReadAllBytes(path).SequenceEqual(Data));
 
+            // An optional tag lookup can stall inside a system proxy resolver,
+            // before the request is able to register a cancellation handler.
+            using (var startedDownload = new ManualResetEventSlim())
+            using (var lookupReturned = new ManualResetEventSlim())
+            {
+                bool stopped = false;
+                release.Download(path, true, (url, accept, timeout, bypass, stop) =>
+                {
+                    if (!startedDownload.Wait(9000)) throw new Exception("Tag lookup blocked every download");
+                    stopped = stop.IsCancellationRequested;
+                    lookupReturned.Set();
+                    return asset;
+                }, (url, first, last, output, bypass, stop) =>
+                {
+                    Assert(url == "https://ghfast.top/" + Url);
+                    startedDownload.Set();
+                    Serve(url, first, last, output, stop);
+                });
+                Assert(lookupReturned.Wait(2000) && stopped);
+                Assert(File.ReadAllBytes(path).SequenceEqual(Data));
+            }
+
             // A mismatched tag must not replace the original proof. Simulate a
             // corrupt proxy, a server ignoring Range and an unavailable node.
             var stale = Release(new byte[Data.Length], 100);
             urls.Clear();
-            release.Download(path, true, (url, accept, timeout) => stale, (url, first, last, output, stop) =>
+            release.Download(path, true, (url, accept, timeout, direct, cancel) => stale, (url, first, last, output, bypass, stop) =>
             {
                 bool single = first == 0 && last == Data.Length - 1;
                 lock (urls) urls.Add(url + (single ? "#whole" : "#part"));
@@ -128,15 +161,38 @@ internal static class ProgramUpdateTest
             Assert(File.ReadAllBytes(path).SequenceEqual(Data));
 
             urls.Clear();
-            release.Download(path, false, fail, (url, first, last, output, stop) =>
+            release.Download(path, false, fail, (url, first, last, output, bypass, stop) =>
             {
-                urls.Add(url);
+                lock (urls) urls.Add(url + (bypass ? "" : "#proxy"));
+                if (bypass || url != Url) throw new IOException();
                 Assert(first == 0 && last == Data.Length - 1);
                 Serve(url, first, last, output, stop);
             });
-            Assert(urls.SequenceEqual(new[] { Url }));
+            Assert(urls.Distinct().SequenceEqual(new[] { Api + "releases/tags/v1.2.3#proxy", Api + "releases/tags/v1.2.3",
+                "https://ghfast.top/" + Url + "#proxy", "https://ghfast.top/" + Url,
+                "https://gh-proxy.com/" + Url + "#proxy", "https://gh-proxy.com/" + Url, Url + "#proxy" }));
+            using (var cancelled = new ManualResetEventSlim())
+            {
+                asset.Download(path, false, fail, (url, first, last, output, bypass, stop) => {
+                    Assert(url == Api + "releases/assets/123");
+                    if (!bypass)
+                    {
+                        if (stop.WaitHandle.WaitOne(5000))
+                        {
+                            Thread.Sleep(120); // Simulate a socket unwinding after Abort.
+                            cancelled.Set();
+                        }
+                        throw new IOException();
+                    }
+                    Serve(url, first, last, output, stop);
+                });
+                Assert(cancelled.IsSet);
+                Assert(Directory.GetFiles(Path.GetDirectoryName(path), Path.GetFileName(path) + ".*.part").Length == 0);
+            }
+            Assert(File.ReadAllBytes(path).SequenceEqual(Data));
             Reject(() => release.Download(path, false, fail, delegate { }));
-            Release(new byte[524287], 123).Download(path, true, fail, (url, first, last, output, stop) =>
+            Assert(File.ReadAllBytes(path).SequenceEqual(Data));
+            Release(new byte[524287], 123).Download(path, true, fail, (url, first, last, output, bypass, stop) =>
             {
                 Assert(url == Api + "releases/assets/123" && first == 0 && last == 524286);
                 output.Write(new byte[524287], 0, 524287);

@@ -44,8 +44,8 @@ public final class StartupUpdates implements Application.ActivityLifecycleCallba
         }, this::start);
     }
     public static synchronized void attach(Application app) {
-        String pkg=app.getPackageName();
-        if (instance!=null || !("com.gameabc.sgspad".equals(pkg)||"com.sanguosha.sgsolly.m4399".equals(pkg))) return;
+        // Called by the verified GSSDKApplication hook. Activity callbacks check MainActivity.
+        if (instance!=null || app==null) return;
         instance=new StartupUpdates(app);
         app.registerActivityLifecycleCallbacks(instance);
     }
@@ -187,7 +187,7 @@ public final class StartupUpdates implements Application.ActivityLifecycleCallba
             }
             ReleaseFeed.Release chosen=withManual(online,manual);
             usable=prepare(dir,chosen);
-            message="GitHub 已确认 v"+online.payload.version+"（"+online.via+"）";
+            message="已验证脚本 v"+online.payload.version+"（"+online.via+"）";
             if (chosen!=online) message+="，使用已签名的手动更新 v"+chosen.payload.version;
         } catch (Exception error) {
             message=usable!=null ? "GitHub 检查失败，继续使用已验证的 v"+usable.version

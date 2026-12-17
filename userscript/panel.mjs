@@ -439,7 +439,7 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
   const purifyPane = panes.get('purify');
   const lobbyRows = controlGroups.get('大厅') ?? [];
   const purifyRows = lobbyRows.filter(([key]) => key !== 'autoClaim');
-  if (channel && channel.supports4399Ball !== false) purifyRows.push(['hide4399Orb', '隐藏4399悬浮球']);
+  if (channel && channel.supports4399Ball !== false) purifyRows.push(['hide4399Orb', '隐藏渠道悬浮球']);
   const purifyKeys = [];
   if (purifyRows.length) {
     const section = element('section', 'section-block');

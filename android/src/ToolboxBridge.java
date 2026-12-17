@@ -26,10 +26,7 @@ import org.json.JSONObject;
 
 public final class ToolboxBridge {
     private static final String CHANNEL_4399 = "com.sanguosha.sgsolly.m4399";
-    private static boolean supported(String name) {
-        return CHANNEL_4399.equals(name) || "com.gameabc.sgspad".equals(name);
-    }
-    public static boolean supports4399Ball() { return app != null && CHANNEL_4399.equals(app.getPackageName()); }
+    public static boolean supports4399Ball() { return app != null && !"com.gameabc.sgspad".equals(app.getPackageName()); }
     private static final String PREF = "hide4399Ball";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ToolboxSyncHttp BATTLE_HTTP = new ToolboxSyncHttp(ToolboxBridge::deliverBattleResult);
@@ -51,7 +48,7 @@ public final class ToolboxBridge {
         if (app != null) return true;
         try {
             Activity activity = currentActivity();
-            if (activity == null || !supported(activity.getPackageName())) return false;
+            if (!isGameActivity(activity)) return false;
             app = activity.getApplicationContext();
             hidden = supports4399Ball() && preferences().getBoolean(PREF, false);
             if (supports4399Ball()) refreshBall();
@@ -62,7 +59,7 @@ public final class ToolboxBridge {
         }
     }
 
-    private static Activity currentActivity() throws ReflectiveOperationException {
+    static Activity currentActivity() throws ReflectiveOperationException {
         Class<?> sdk = Class.forName("com.gs.sdk.GSSDK");
         return (Activity) sdk.getMethod("getContext").invoke(sdk.getMethod("getInstance").invoke(null));
     }
@@ -99,7 +96,7 @@ public final class ToolboxBridge {
     }
 
     static boolean isGameActivity(Activity activity) {
-        return activity != null && supported(activity.getPackageName())
+        return activity != null
             && "h5.sgs.platform.MainActivity".equals(activity.getClass().getName())
             && !activity.isFinishing() && !activity.isDestroyed();
     }
@@ -143,7 +140,7 @@ public final class ToolboxBridge {
                 .setNeutralButton("重试更新",(d,w)->StartupUpdates.retryNow());
             if (supports4399Ball()) {
                 Switch control = new Switch(activity);
-                control.setText("隐藏4399悬浮球");
+                control.setText("隐藏渠道悬浮球");
                 control.setPadding(32, 12, 32, 12);
                 control.setChecked(isHidden());
                 control.setOnCheckedChangeListener((toggle, value) -> setHidden(value));
@@ -343,6 +340,16 @@ public final class ToolboxBridge {
     }
 
     private static void applyBall() {
+        if (!CHANNEL_4399.equals(app.getPackageName())) {
+            try {
+                ChannelBall.apply(hidden);
+                ballStatus = "";
+            } catch (RuntimeException error) {
+                ballStatus = "暂时无法切换渠道悬浮球";
+            }
+            if (hidden) MAIN.postDelayed(APPLY, 1000);
+            return;
+        }
         if (!hidden && changedController.get() == null) {
             ballStatus = "";
             return;

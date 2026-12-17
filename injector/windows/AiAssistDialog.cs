@@ -339,14 +339,14 @@ internal sealed class AiAssistDialog : Form
         TextBox guide = DiagnosticUi.ConsoleBox();
         guide.Lines = new string[]
         {
-            "在 Codex 中输入 $sgsol-apk-injector，附上基础 APK 路径和渠道（官服或 4399）。本地 Skill 路径为 .agents/skills/sgsol-apk-injector。",
+            "在 Codex 中输入 $sgsol-apk-injector，附上基础 APK 路径和渠道（官服、4399、小米或九游）。本地 Skill 路径为 .agents/skills/sgsol-apk-injector。",
             "",
             "AI 可直接调用修改器 CLI：",
             "--inspect 原包.apk",
             "--build 原包.apk 输出.apk [--profile 签名目录]",
             "--official 官服原包.apk",
             "--adb-list [端口]",
-            "--adb-pull 设备序列号 official|4399 输出.apk",
+            "--adb-pull 设备序列号 official|4399|xiaomi|uc 输出.apk",
             "--download-script 最新版.user.js",
             "",
             "若 ADB 连不上模拟器或真机、检测到拆分包或 APK 制作失败，点击下方「复制 AI 排障提示词 + 日志」，将诊断报告发给 AI 工具进行 Debug。"

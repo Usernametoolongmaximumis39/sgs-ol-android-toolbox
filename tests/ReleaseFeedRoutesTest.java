@@ -41,77 +41,128 @@ public final class ReleaseFeedRoutesTest {
         check(ReleaseFeed.environmentProxy(URI.create(raw),env).type()==Proxy.Type.HTTP,"lowercase proxy");
     }
     private static void release() throws Exception {
-        List<String> seen=new ArrayList<>();
+        List<String> seen=Collections.synchronizedList(new ArrayList<>());
         ReleaseFeed.Source good=(r,n,max)->{
             seen.add(r+"/"+n);
             check(files.get(n).length<=max,"requested limit");
             return files.get(n);
         };
-        ReleaseFeed.Release saved=ReleaseFeed.latest(null,null,good,false);
-        check(seen.equals(Arrays.asList("1/"+META,"1/"+SIG,"1/"+JS)),"API first");
+        ReleaseFeed.Release saved=ReleaseFeed.latest(null,null,good);
+        check(seen.equals(Arrays.asList("1/"+META,"2/"+JS,"2/"+SIG)),"official metadata, verified accelerated files");
         seen.clear();
-        check(ReleaseFeed.latest(saved.payload,saved,good,false)==saved &&
+        check(ReleaseFeed.latest(saved.payload,saved,good)==saved &&
             seen.equals(Collections.singletonList("1/"+META)),"cached API handshake");
-        seen.clear();
-        ReleaseFeed.latest(null,null,good,true);
-        check(seen.equals(Arrays.asList("0/"+META,"0/"+SIG,"0/"+JS)),"managed route");
+
         for(String blocked:new String[]{META,SIG,JS}){
-            seen.clear();
-            ReleaseFeed.Release online=ReleaseFeed.latest(null,null,(r,n,max)->{
-                check(r<2,"no public routes on managed networks");
-                byte[] bytes=good.get(r,n,max);
-                if(r==0 && n.equals(blocked))throw new SocketTimeoutException();
-                return bytes;
-            },true);
-            check(online.via.equals("GitHub API") && seen.get(0).equals("0/"+META),"managed official fallback");
+            ReleaseFeed.Source broken=(r,n,max)->{
+                if(n.equals(blocked))throw new SocketTimeoutException();
+                return files.get(n);
+            };
+            for(boolean bypass:new boolean[]{true,false}){
+                ReleaseFeed.Source other=(r,n,max)->{
+                    if(!n.equals(blocked))throw new IOException("other files inaccessible");
+                    return files.get(n);
+                };
+                ReleaseFeed.Release online=ReleaseFeed.latest(null,null,bypass?broken:other,bypass?other:broken);
+                check(online.payload.sha.equals(saved.payload.sha),"mixed system and direct "+blocked);
+                check(online.via.contains("直连")==(bypass==JS.equals(blocked)),"report winning transport");
+            }
         }
+        AtomicInteger attempts=new AtomicInteger();
+        ReleaseFeed.Source blocked=(r,n,max)->{
+            attempts.incrementAndGet();Thread.sleep(30000);throw new SocketTimeoutException();
+        };
+        long start=System.nanoTime();
+        check(ReleaseFeed.latest(null,null,blocked,good).via.endsWith("直连") &&
+            (System.nanoTime()-start)<5000000000L && attempts.get()>=3,"a hanging proxy cannot stall direct requests");
+        for(String broken:new String[]{JS,SIG,META}){
+            ReleaseFeed.Source portal=(r,n,max)->broken.equals(n)?"<html>login</html>".getBytes(UTF_8):files.get(n);
+            check(ReleaseFeed.latest(null,null,portal,good).payload.sha.equals(saved.payload.sha),"reject captive portal "+broken);
+        }
+
         seen.clear();
         ReleaseFeed.latest(null,null,(r,n,max)->{
             byte[] bytes=good.get(r,n,max);
-            if(SIG.equals(n) && r!=0)throw new IOException("offline");
+            if(!META.equals(n) && r!=0)throw new IOException("offline");
             return bytes;
-        },false);
-        check(seen.equals(Arrays.asList("1/"+META,"1/"+SIG,"2/"+SIG,"3/"+SIG,"4/"+SIG,
-            "5/"+SIG,"0/"+SIG,"0/"+JS)),"Raw fallback");
+        });
+        check(seen.equals(Arrays.asList("1/"+META,"2/"+JS,"4/"+JS,"3/"+JS,"5/"+JS,"1/"+JS,"0/"+JS,
+            "2/"+SIG,"4/"+SIG,"3/"+SIG,"5/"+SIG,"1/"+SIG,"0/"+SIG)),"complete independent Raw fallback");
         seen.clear();
         ReleaseFeed.latest(null,null,(r,n,max)->{
             byte[] bytes=good.get(r,n,max);
-            if((r==1 && n.equals(JS)) || (r==2 && n.equals(SIG))){
+            if((r==2 && n.equals(JS)) || (r==2 && n.equals(SIG))){
                 bytes=bytes.clone();bytes[45]^=1;
             }
             return bytes;
-        },false);
-        check(seen.get(seen.size()-1).equals("3/"+JS),"bad hash and bad signature must rotate");
+        });
+        check(seen.contains("4/"+JS) && seen.get(seen.size()-1).equals("4/"+SIG),"bad hash and bad signature must rotate");
         seen.clear();
         ReleaseFeed.latest(null,null,(r,n,max)->{
             byte[] bytes=good.get(r,n,max);
             if(r==1 && n.equals(META))
                 return new String(bytes,UTF_8).replace(saved.payload.sha,ReleaseFeed.digest(new byte[0])).getBytes(UTF_8);
             return bytes;
-        },false);
+        });
         check(seen.contains("0/"+META),"stale API digest must recheck Raw");
+        byte[] stale=new String(files.get(META),UTF_8).replace(saved.payload.sha,
+            ReleaseFeed.digest(new byte[0])).getBytes(UTF_8);
+        ReleaseFeed.Source wrongHint=(r,n,max)->{
+            if(n.equals(META))return stale;
+            throw new IOException("proxy unavailable");
+        };
+        ReleaseFeed.Source directApi=(r,n,max)->{
+            if(r!=1)throw new IOException("only direct API available");
+            return files.get(n);
+        };
+        check(ReleaseFeed.latest(null,null,wrongHint,directApi).payload.sha.equals(saved.payload.sha),
+            "stale but well-formed proxy hint cannot suppress direct metadata on the same endpoint");
+        check(ReleaseFeed.latest(null,null,(r,n,max)->{
+            if(r<2 && n.equals(META))return stale;
+            if(r!=5)throw new IOException("only one good mirror available");
+            return files.get(n);
+        }).payload.sha.equals(saved.payload.sha),"recover independently signed mirror after stale official hints");
+        start=System.nanoTime();
+        check(ReleaseFeed.latest(null,null,(r,n,max)->{
+            if(META.equals(n) && r<2)return blocked.get(r,n,max);
+            return files.get(n);
+        }).payload.sha.equals(saved.payload.sha) && System.nanoTime()-start<3000000000L,
+            "both official metadata sockets may stall without starving nodes");
         seen.clear();
         ReleaseFeed.Release mirrored=ReleaseFeed.latest(saved.payload,saved,(r,n,max)->{
             if(r<2)throw new IOException("offline");
             return good.get(r,n,max);
-        },false);
-        check(mirrored!=saved && seen.equals(Arrays.asList("2/"+META,"2/"+SIG,"2/"+JS)),
+        });
+        check(mirrored!=saved && seen.equals(Arrays.asList("2/"+META,"2/"+JS,"2/"+SIG)),
             "a public manifest cannot confirm cached bytes");
-        reject(()->ReleaseFeed.latest(null,null,(r,n,max)->{
+        ReleaseFeed.Release recovered=ReleaseFeed.latest(saved.payload,saved,(r,n,max)->{
             if(r<2 && n.equals(META))return "{}".getBytes(UTF_8);
             return files.get(n);
-        },false),"broken official metadata must not downgrade to a public hint");
+        });
+        check(recovered!=saved && Arrays.equals(saved.envelope,recovered.envelope),
+            "malformed official responses require complete signed recovery");
+        reject(()->ReleaseFeed.latest(null,null,(r,n,max)->{
+            if(r<2 && n.equals(META))return "{}".getBytes(UTF_8);
+            if(n.equals(SIG))return new byte[]{1,2,10};
+            return files.get(n);
+        }),"broken official metadata must not permit an unverified hint");
+        seen.clear();
+        reject(()->ReleaseFeed.latest(null,null,(r,n,max)->{
+            seen.add(r+"/"+n); throw new IOException("not available");
+        }),"total failure");
+        check(seen.equals(Arrays.asList("1/"+META,"0/"+META,"2/"+META,"4/"+META,"3/"+META,"5/"+META,"0/"+META)),
+            "every manifest, original last");
         reject(()->ReleaseFeed.latest(null,null,(r,n,max)->{
             if(r<2)throw new IOException("offline");
             if(n.equals(SIG))return new byte[]{1,2,10};
             return files.get(n);
-        },false),"a public manifest and digest alone must never authenticate a script");
+        }),"a public manifest and digest alone must never authenticate a script");
         for(String damaged:new String[]{SIG,JS}){
             reject(()->ReleaseFeed.latest(null,null,(r,n,max)->{
                 byte[] bytes=files.get(n).clone();
                 if(n.equals(damaged))bytes[45]^=1;
                 return bytes;
-            },false),"tampered "+damaged);
+            }),"tampered "+damaged);
         }
         String manifest=new String(files.get(META),UTF_8);
         for(String damaged:new String[]{manifest.replace(saved.payload.version,"0.0.0"),
@@ -119,7 +170,7 @@ public final class ReleaseFeedRoutesTest {
                 manifest.replace(saved.payload.version,"99999.0.1"),
                 manifest.replace(String.valueOf(saved.payload.js.length),"2097152")}){
             reject(()->ReleaseFeed.latest(saved.payload,saved,(r,n,max)->
-                n.equals(META)?damaged.getBytes(UTF_8):files.get(n),false),"invalid version, size or hash");
+                n.equals(META)?damaged.getBytes(UTF_8):files.get(n)),"invalid version, size or hash");
         }
         byte[] disk=saved.envelope.clone();
         disk[disk.length-1]^=1;
