@@ -19,6 +19,10 @@ internal static partial class Acquisition {
     }
     internal static string ChannelName(string pkg) {
         return pkg==Official?"官服":pkg==Channel?"4399":pkg==Xiaomi?"小米":pkg==UC?"九游":
+            pkg=="com.sgspad.nearme.gamecenter"?"OPPO":
+            pkg=="com.tencent.tmgp.sgspad.yyb"?"应用宝":
+            pkg=="com.yoka.sgsol.honor"?"荣耀":
+            pkg=="com.gameabc.sgspad.huawei"?"华为":
             pkg=="com.yoka.sgsol.vivo"?"vivo":pkg;
     }
     const string Cdn="https://oldownload.sanguosha.com/download/";
@@ -592,7 +596,7 @@ internal static partial class Acquisition
             int previous = found.Count;
             bool probesCompleted = true;
             // Filter on-device. Only matching package IDs are returned, never unrelated APKs.
-            const string known = Official+"|"+Channel+"|"+Xiaomi+"|"+UC+"|com.yoka.sgsol.vivo";
+            const string known = Official+"|"+Channel+"|"+Xiaomi+"|"+UC+"|com.yoka.sgsol.vivo|com.gameabc.sgspad.huawei|com.yoka.sgsol.honor|com.sgspad.nearme.gamecenter|com.tencent.tmgp.sgspad.yyb";
             string scan = @"if ! command -v unzip >/dev/null; then pm list packages -3 | cut -c9- | grep -Ex '(" + known.Replace(".", "[.]") + @")'; exit 0; fi; " +
                 @"pm list packages -3 -f | while IFS= read -r line; do " +
                 @"file=${line#package:}; file=${file%=*}; " +

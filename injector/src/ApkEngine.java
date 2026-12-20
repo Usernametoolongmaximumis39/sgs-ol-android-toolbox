@@ -19,7 +19,8 @@ public final class ApkEngine {
         return switch (pkg) {
             case "com.sanguosha.sgsolaxiaomi.mi" -> "17d251c5e28a4f5e8ea898a6dcfaf78dc52500bac12e435e4cbcc6e19d70df78";
             case "com.sanguosha.sgsolauc.uc" -> "c74bcef49a25da9fcfef5a6f721a58f62f19deef39ad1b9ce15be32e21445fe8";
-            case "com.gameabc.sgspad", "com.sanguosha.sgsolly.m4399", "com.yoka.sgsol.vivo" -> STOCK;
+            case "com.gameabc.sgspad", "com.sanguosha.sgsolly.m4399", "com.yoka.sgsol.vivo", "com.gameabc.sgspad.huawei", "com.yoka.sgsol.honor", "com.tencent.tmgp.sgspad.yyb" -> STOCK;
+            case "com.sgspad.nearme.gamecenter" -> "84d27678adf5babdc2a65d89dd2a77f08abe16a0b76183324ccaa9b3d648465a";
             default -> null;
         };
     }
@@ -62,6 +63,10 @@ public final class ApkEngine {
             case "com.sanguosha.sgsolaxiaomi.mi" -> "小米";
             case "com.sanguosha.sgsolauc.uc" -> "九游";
             case "com.yoka.sgsol.vivo" -> "vivo";
+            case "com.gameabc.sgspad.huawei" -> "华为";
+            case "com.yoka.sgsol.honor" -> "荣耀";
+            case "com.sgspad.nearme.gamecenter" -> "OPPO";
+            case "com.tencent.tmgp.sgspad.yyb" -> "应用宝";
             default -> "其他渠道";
         };
         require(!names.contains(LOADER) && !names.contains(SCRIPT), "这份 APK 已装入工具箱，请选择原包重新制作。");
