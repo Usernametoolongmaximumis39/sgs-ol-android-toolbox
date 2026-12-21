@@ -65,7 +65,7 @@ final class ToolboxUi extends WebView {
                 // loadDataWithBaseURL can expose its packaged document as a data URL.
                 if (request.isForMainFrame() && "data".equals(request.getUrl().getScheme())) return null;
                 try {
-                    if (!request.isForMainFrame() && ToolboxSyncHttp.allowedBrowserRequest(request.getMethod(),
+                    if (StartupUpdates.granted() && !request.isForMainFrame() && ToolboxSyncHttp.allowedBrowserRequest(request.getMethod(),
                         URI.create(request.getUrl().toString()))) return null;
                 } catch (IllegalArgumentException invalidUrl) { /* Block malformed URLs. */ }
                 return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", null, new ByteArrayInputStream(new byte[0]));
@@ -142,7 +142,7 @@ final class ToolboxUi extends WebView {
         }
 
         @JavascriptInterface public void sync(int id, String address, String body, String token) {
-            post(() -> { if (getParent() != null) sync.start(id, address, body, token); });
+            post(() -> { if (StartupUpdates.granted() && getParent() != null) sync.start(id, address, body, token); });
         }
 
         @JavascriptInterface public void cancelSync(int id) { post(() -> sync.cancel(id)); }

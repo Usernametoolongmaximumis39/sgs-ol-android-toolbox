@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,7 +25,16 @@ internal sealed class ProgramUpdate
     private const string RawRoot = "https://raw.githubusercontent.com/" + Repo + "/main/release/";
     private const string Contents = ContentsRoot + "injector-update.json?ref=main";
     private const string Manifest = RawRoot + "injector-update.json";
-    private const string Fast = "https://ghfast.top/", Proxy = "https://gh-proxy.com/";
+    private const string Fast = "https://ghfast.top/", Proxy = "https://gh-proxy.com/", Relay = "https://ghproxy.net/";
+    private const string SignedFile = "injector-update.signed.json";
+    private const string CdnPath = "/gh/" + Repo + "@main/release/";
+    private static readonly string[] Mirrors = {
+        Proxy + RawRoot, "https://fastly.jsdelivr.net" + CdnPath, Relay + RawRoot,
+        "https://gcore.jsdelivr.net" + CdnPath, Fast + RawRoot,
+        "https://cdn.jsdelivr.net" + CdnPath, "https://testingcf.jsdelivr.net" + CdnPath
+    };
+    // Same publisher as ReleaseFeed.UPDATE_SPKI. Sign a distinct message type.
+    private const string Publisher = "qAGO0x6fMdtt0UOf1DhmlnvhMqsZHpnLqjY3qcDlogzY/9J+Pi6xdvatCZZPlD7y4q0FGAmDB2iQazrNwrtC1tAzwMXvGzoyEQGPP/Wzs1wwhJAUHU2O+WFYQK6yxqz5uCh6nWz6uOfL+NB4ypCIcXVGzAEm4CSisuKTbHWrVJAnwXywFDftCUuS5Fv9eLXcjVlOrGxpAxTh0aQ5E0tJMon5Jk+G7fLN3cCpAxiQ8iqcxgr6Ib/xuRENgCY9/qhu+ZOXgRTG+JvuOjq3S88Lo2vfDwf6ngA3XGIa3cEtcfGTYEtE3SvmiU2QrwNBPw68ApxI22eRhSRgpNf7hKHFAw==";
     private const int RangeThreshold = 512 * 1024, Parts = 4;
     private const string ExeName = "三国杀OL-APK修改器.exe";
     private const int MaxReleaseJson = 512 * 1024;
@@ -71,10 +81,9 @@ internal sealed class ProgramUpdate
     internal static bool DirectScriptDownloads()
     {
         const string script = "sgsol-toolbox.user.js";
-        const string cdnPath = "/gh/" + Repo + "@main/release/" + script;
-        const string raw = RawRoot + script;
-        return Direct(raw, ContentsRoot + script + "?ref=main", "https://fastly.jsdelivr.net" + cdnPath,
-            "https://cdn.jsdelivr.net" + cdnPath, Fast + raw, Proxy + raw);
+        var urls = new List<string> { RawRoot + script, ContentsRoot + script + "?ref=main" };
+        foreach (string root in Mirrors) urls.Add(root + script);
+        return Direct(urls.ToArray());
     }
 
     // This is a transport hint only. It never removes a GitHub or mirror URL.
@@ -229,7 +238,7 @@ internal sealed class ProgramUpdate
         return Check(Direct(Manifest, Contents, Latest), ReadRelease);
     }
 
-    // Only first-party endpoints may supply the digest used to install an EXE.
+    // Third parties may carry publisher-signed manifests only.
     internal static ProgramUpdate Check(bool direct, ReadInfo read)
     {
         var jobs = new List<Func<CancellationToken, ProgramUpdate>>();
@@ -237,7 +246,38 @@ internal sealed class ProgramUpdate
             foreach (bool bypass in Modes(direct))
                 jobs.Add(stop => read(url, url == Contents ? "application/vnd.github.raw+json" :
                     url == Latest ? "application/vnd.github+json" : "application/json", 10000, bypass, stop));
-        return First(jobs, 250, 13000);
+        foreach (string root in Mirrors)
+            foreach (bool bypass in Modes(direct))
+                jobs.Add(stop => read(root + SignedFile, "application/json", 5500, bypass, stop));
+        return First(jobs, 200, 13000);
+    }
+
+    internal static ProgramUpdate ParseSigned(string envelope, Version installed)
+    {
+        try
+        {
+            var parser = new JavaScriptSerializer { MaxJsonLength = 16384, RecursionLimit = 4 };
+            var record = parser.DeserializeObject(envelope) as Dictionary<string, object>;
+            object body, proof;
+            if (record == null || !record.TryGetValue("payload", out body) || !(body is string) ||
+                !record.TryGetValue("signature", out proof) || !(proof is string))
+                throw new IOException("加速节点未返回签名清单。");
+            byte[] message = Encoding.UTF8.GetBytes("SGSOL-INJECTOR-1:" + (string)body);
+            using (var key = RSA.Create())
+            {
+                key.ImportParameters(new RSAParameters {
+                    Modulus = Convert.FromBase64String(Publisher), Exponent = new byte[] { 1, 0, 1 }
+                });
+                if (!key.VerifyData(message, Convert.FromBase64String((string)proof),
+                        HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
+                    throw new IOException("程序更新清单未通过发布者签名校验。");
+            }
+            return Parse((string)body, installed);
+        }
+        catch (FormatException ex) { throw new IOException("清单签名格式有误。", ex); }
+        catch (CryptographicException ex) { throw new IOException("清单验签失败。", ex); }
+        catch (ArgumentException ex) { throw new IOException("签名清单格式有误。", ex); }
+        catch (InvalidOperationException ex) { throw new IOException("签名清单格式有误。", ex); }
     }
 
     private static ProgramUpdate ReadRelease(string url, string accept, int timeout, bool bypass, CancellationToken stop)
@@ -260,7 +300,8 @@ internal sealed class ProgramUpdate
                 }
             });
         }
-        try { return Parse(json, CurrentVersion); }
+        try { return url == Contents || url == Manifest || url == Latest || url.StartsWith(Api + "releases/tags/", StringComparison.Ordinal)
+                ? Parse(json, CurrentVersion) : ParseSigned(json, CurrentVersion); }
         catch (ArgumentException ex) { throw new IOException("GitHub 发布信息格式无效。", ex); }
         catch (InvalidOperationException ex) { throw new IOException("GitHub 发布信息格式无效。", ex); }
     }
@@ -452,6 +493,7 @@ internal sealed class ProgramUpdate
         if (api != null) urls.Add(api);
         urls.Add(Fast + assetUrl);
         urls.Add(Proxy + assetUrl);
+        urls.Add(Relay + assetUrl);
         urls.Add(assetUrl);
         var jobs = new List<Func<CancellationToken, bool>>();
         var gate = new object();
@@ -503,7 +545,7 @@ internal sealed class ProgramUpdate
         {
             string zip = Path.Combine(staging, "update.zip");
             string unpacked = Path.Combine(staging, "unpacked");
-            Download(zip, Direct(assetUrl, assetApi ?? TagApi, Fast + assetUrl, Proxy + assetUrl), ReadRelease, Transfer);
+            Download(zip, Direct(assetUrl, assetApi ?? TagApi, Fast + assetUrl, Proxy + assetUrl, Relay + assetUrl), ReadRelease, Transfer);
             Unpack(zip, unpacked);
             CopyPlatformTools(existingPlatformTools, unpacked);
             string installed = Path.Combine(versionsFolder, "v" + Version.ToString(3));

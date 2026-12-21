@@ -37,8 +37,7 @@ try {
     }
     Copy-Item -LiteralPath $script -Destination (Join-Path $assets 'toolbox.user.js')
     Copy-Item -LiteralPath $script -Destination $dist
-    Copy-Item -LiteralPath (Join-Path $channel 'src/load-embedded.js') -Destination (Join-Path $assets 'loader.js')
-    Run node @((Join-Path $channel 'build-ui.mjs'),(Join-Path $assets 'ui.html'))
+    Run node @((Join-Path $channel 'build-ui.mjs'),(Join-Path $assets 'ui.html'),(Join-Path $assets 'loader.js'))
     $sources=@(Get-ChildItem (Join-Path $channel 'src/*.java') -Exclude PatchGameReady.java | ForEach-Object FullName)
     Run $javac (@('--release','8','-encoding','UTF-8','-cp',$androidApi,'-d',$mobile)+$sources)
     $bridgeJar=Join-Path $stage 'bridge.jar'
@@ -46,7 +45,7 @@ try {
     Run $java @('-cp',(Join-Path $BuildTools 'lib/d8.jar'),'com.android.tools.r8.D8','--min-api','22','--lib',$androidApi,'--output',$dex,$bridgeJar)
     Copy-Item -LiteralPath (Join-Path $dex 'classes.dex') -Destination (Join-Path $assets 'bridge.dex')
     $engine=@(Get-ChildItem (Join-Path $PSScriptRoot 'src/*.java') | ForEach-Object FullName)
-    Run $javac (@('--release','21','-encoding','UTF-8','-cp',"$apkSig;$dexTools",'-d',$classes,(Join-Path $channel 'src/PatchGameReady.java'),(Join-Path $channel 'src/ReleaseFeed.java'),(Join-Path $channel 'src/ApkInstallReceipt.java'))+$engine)
+    Run $javac (@('--release','21','-encoding','UTF-8','-cp',"$apkSig;$dexTools",'-d',$classes,(Join-Path $channel 'src/PatchGameReady.java'),(Join-Path $channel 'src/ReleaseFeed.java'),(Join-Path $channel 'src/ApkInstallReceipt.java'),(Join-Path $channel 'src/AccessServer.java'))+$engine)
     Run $jar @('--create','--file',(Join-Path $lib 'engine.jar'),'-C',$classes,'.')
     Copy-Item -LiteralPath $apkSig,$dexTools -Destination $lib
     $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'

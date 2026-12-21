@@ -12,6 +12,7 @@ import java.util.*;
 import java.util.zip.*;
 import tools.sgsol.channel4399.ReleaseFeed;
 import tools.sgsol.channel4399.ApkInstallReceipt;
+import tools.sgsol.channel4399.AccessServer;
 
 public final class ApkEngine {
     static final String STOCK = "a612ed731a304f059bd9f66c6eb8ff2f0156938981d85d5ac5d096a637f852a1";
@@ -172,7 +173,8 @@ public final class ApkEngine {
             require(Files.getFileStore(parent).getUsableSpace() >= 2L*Files.size(apk)+64L*MIB, "输出磁盘空间不足，至少需预留两份 APK 加 64 MB。");
             String target=targets[0];
             var release=latest();
-            long verifiedAt=System.currentTimeMillis();
+            say("正在向工具箱核验服务确认制作时间…");
+            long verifiedAt=AccessServer.buildTime();
             byte[] receipt=ApkInstallReceipt.create(verifiedAt,release);
             Path stage = Files.createTempDirectory(parent,".sgsol-apk-");
             Path before=stage.resolve("game.dex"), after=stage.resolve("game-new.dex"), unsigned=stage.resolve("aligned.apk"), signed=stage.resolve("signed.apk");
@@ -214,7 +216,7 @@ public final class ApkEngine {
                 }
                 Files.move(signed,dest);
                 var deadline=java.time.Instant.ofEpochMilli(verifiedAt+ApkInstallReceipt.WINDOW_MS).atZone(java.time.ZoneId.systemDefault());
-                say("在 "+java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss XXX").format(deadline)+" 前安装，可直接使用已验签内置脚本。前台每 5 分钟自动检查更新。");
+                say("首次联网核验截止 "+java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss XXX").format(deadline)+"（含）。超时须先联网验证最新签名脚本。前台每 5 分钟自动检查更新。");
                 say("证书 SHA-256　"+digest(cert.getEncoded())); say("脚本 SHA-256　"+digest(changes.get(SCRIPT)));
                 say("已生成　"+dest);
             } finally {

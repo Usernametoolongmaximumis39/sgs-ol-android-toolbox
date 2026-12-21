@@ -317,7 +317,8 @@ export function installAppearance(runtime, game, inLobby) {
         if (itemScope.closed || !canPickSkin(picker) || this.destroyed || this.visible === false || this.closeing
           || item.skinShowData !== row || !this.skinVolist?.includes(row)) return;
         if (item.HasSkin !== false) return nativeClick.apply(item, clickArgs);
-        const form = positiveId(item.CurDynamicState) ? item.CurDynamicState : 1;
+        const form = positiveId(item.CurDynamicState) && item.CurDynamicState <= (row.skinBaseVo.FormCount ?? Infinity)
+          ? item.CurDynamicState : 1;
         const dynamic = Boolean(row.skinBaseVo.SeatAnimateUrl);
         if (!save({ skins: { ...current().skins, [general]: { id, dynamic, form } } }, '已在本机使用武将皮肤')) return;
         // Keep draft confirmation on the native close path without equipping a server skin.

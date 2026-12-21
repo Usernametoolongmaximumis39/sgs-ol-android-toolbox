@@ -50,8 +50,6 @@ public final class ToolboxBridge {
             Activity activity = currentActivity();
             if (!isGameActivity(activity)) return false;
             app = activity.getApplicationContext();
-            hidden = supports4399Ball() && preferences().getBoolean(PREF, false);
-            if (supports4399Ball()) refreshBall();
             return true;
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.w("SgsToolbox4399", "Toolbox context unavailable", error);
@@ -70,8 +68,17 @@ public final class ToolboxBridge {
         MAIN.post(() -> launch(8));
     }
     static void updateReady() { if(jsReady) MAIN.post(()->launch(0)); }
-    public static String githubScriptPath(){return StartupUpdates.path();}
-    public static String githubScriptDigest(){return StartupUpdates.digest();}
+    static void hideLauncher(Activity activity) {
+        if (!isGameActivity(activity)) return;
+        View launcher=activity.getWindow().getDecorView().findViewWithTag("sgsol-4399-launcher");
+        if (launcher!=null) launcher.setVisibility(View.GONE);
+    }
+    public static String verifiedScriptPath(String code) {
+        String path=StartupUpdates.pathFor(code);
+        boolean hide=!path.isEmpty() && supports4399Ball() && preferences().getBoolean(PREF,false);
+        if (hidden!=hide) { hidden=hide; refreshBall(); }
+        return path;
+    }
     public static String githubUpdateStatus(){return StartupUpdates.status();}
     public static boolean startupUpdatePending(){return StartupUpdates.pending();}
     public static void onLoginScreenReady(){StartupUpdates.onLoginReady();}
@@ -86,7 +93,7 @@ public final class ToolboxBridge {
             }
             if (!available()) return;
             StartupUpdates.ensure(activity);
-            if (!StartupUpdates.pending()) attachLauncher(activity);
+            attachLauncher(activity);
             String loader = ScriptUpdates.readLoader(app);
             sendJs("window.__sgsol4399NativeReady=true;\n" + loader);
         } catch (Exception | LinkageError error) {
@@ -134,11 +141,11 @@ public final class ToolboxBridge {
             Log.w("SgsToolbox4399", "Cannot open toolbox panel", error);
         }
         MAIN.postDelayed(() -> {
-            if (panelReady || !isGameActivity(activity)) return;
+            if (panelReady || StartupUpdates.disabled() || !isGameActivity(activity)) return;
             AlertDialog.Builder dialog = new AlertDialog.Builder(activity).setTitle("三国杀OL工具箱")
-                .setMessage("工具箱脚本尚未完成加载。\n" + StartupUpdates.status()+"\n"+startupStatus)
-                .setNeutralButton("重试更新",(d,w)->StartupUpdates.retryNow());
-            if (supports4399Ball()) {
+                .setMessage(StartupUpdates.status()+"\n"+startupStatus)
+                .setNeutralButton("重新核验",(d,w)->StartupUpdates.retryNow());
+            if (StartupUpdates.granted() && supports4399Ball()) {
                 Switch control = new Switch(activity);
                 control.setText("隐藏渠道悬浮球");
                 control.setPadding(32, 12, 32, 12);
@@ -170,7 +177,9 @@ public final class ToolboxBridge {
     }
 
     public static boolean startBattleContribution(int id, String path, String body, String token) {
-        return MAIN.post(() -> BATTLE_HTTP.startBattle(id, path, body, token));
+        return StartupUpdates.granted() && MAIN.post(() -> {
+            if (StartupUpdates.granted()) BATTLE_HTTP.startBattle(id,path,body,token);
+        });
     }
 
     public static void cancelBattleContribution(int id) {
@@ -197,7 +206,9 @@ public final class ToolboxBridge {
     }
 
     public static boolean showToolboxUi() {
+        if (!StartupUpdates.granted()) return false;
         MAIN.post(() -> {
+            if (!StartupUpdates.granted()) return;
             Activity activity = null;
             ToolboxUi ui = null;
             try {
@@ -221,7 +232,7 @@ public final class ToolboxBridge {
     }
 
     static void receiveUiMessage(ToolboxUi sender, String message) {
-        if (attachedUi.get() != sender) return;
+        if (!StartupUpdates.granted() || attachedUi.get() != sender) return;
         try {
             sendJs("window.__sgsol4399UiRequest&&window.__sgsol4399UiRequest(" + JSONObject.quote(message) + ");");
         } catch (Exception | LinkageError error) {
@@ -273,17 +284,8 @@ public final class ToolboxBridge {
         if (ready) startupStatus = "工具箱面板已挂载";
     }
 
-    public static synchronized String embeddedScriptPath() {
-        if (!available()) return "";
-        try { return ScriptUpdates.cacheEmbedded(app); }
-        catch (Exception error) {
-            Log.w("SgsToolbox4399", "Cannot cache embedded script", error);
-            return "";
-        }
-    }
-
     public static boolean selectScriptUpdate() {
-        if (!available()) return false;
+        if (!StartupUpdates.granted() || !available()) return false;
         try {
             Activity activity = currentActivity();
             if (activity == null || !"h5.sgs.platform.MainActivity".equals(activity.getClass().getName())) return false;
@@ -295,12 +297,8 @@ public final class ToolboxBridge {
         }
     }
 
-    public static synchronized String installedScriptPath() {
-        return available() ? ScriptUpdates.installedPath(app) : "";
-    }
-
     public static synchronized boolean importScriptUpdate(String path) {
-        if (!available() || path == null || path.isEmpty()) return false;
+        if (!StartupUpdates.granted() || !available() || path == null || path.isEmpty()) return false;
         try {
             ScriptUpdates.install(app, path);
             StartupUpdates.manualChanged();
@@ -312,7 +310,7 @@ public final class ToolboxBridge {
     }
 
     public static synchronized boolean resetScriptUpdate() {
-        if (!available()) return false;
+        if (!StartupUpdates.granted() || !available()) return false;
         ScriptUpdates.reset(app);
         boolean removed = ScriptUpdates.installedPath(app).isEmpty();
         if (removed) StartupUpdates.manualChanged();
@@ -327,7 +325,7 @@ public final class ToolboxBridge {
     public static String ballStatus() { return ballStatus; }
 
     public static boolean setHidden(boolean value) {
-        if (!available() || !supports4399Ball()) return false;
+        if (!StartupUpdates.granted() || !available() || !supports4399Ball()) return false;
         preferences().edit().putBoolean(PREF, value).apply();
         hidden = value;
         refreshBall();
@@ -410,7 +408,7 @@ public final class ToolboxBridge {
     }
 
     public static synchronized String ledgerList(String account) {
-        if (!available() || account.isEmpty()) return null;
+        if (!StartupUpdates.granted() || !available() || account.isEmpty()) return null;
         try (Cursor rows = ledger().query("records", new String[]{"row_json"}, "account=?",
                 new String[]{account}, null, null, "rowid")) {
             StringBuilder json = new StringBuilder("[");
@@ -426,7 +424,7 @@ public final class ToolboxBridge {
     }
 
     public static synchronized boolean ledgerPut(String payload) {
-        if (!available()) return false;
+        if (!StartupUpdates.granted() || !available()) return false;
         try {
             JSONObject row = new JSONObject(payload);
             String id = row.getString("id");

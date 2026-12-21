@@ -48,7 +48,7 @@ internal static class ProgramUpdateTest
         output.Write(Data, (int)first, (int)(last - first + 1));
     }
 
-    public static void Main()
+    public static void Main(string[] args)
     {
         new Random(3).NextBytes(Data);
         var release = Release(Data);
@@ -66,6 +66,28 @@ internal static class ProgramUpdateTest
         Assert(ProgramUpdate.Check(false, fail) == asset);
         string contents = Api + "contents/release/injector-update.json?ref=main";
         Assert(urls.SequenceEqual(new[] { contents + "#proxy", contents, Raw + "#proxy", Raw, Api + "releases/latest#proxy" }));
+        urls.Clear();
+        Assert(ProgramUpdate.Check(true, (url, accept, timeout, bypass, stop) => {
+            urls.Add(url);
+            if (url.StartsWith("https://ghproxy.net/") && url.EndsWith("/injector-update.signed.json")) return asset;
+            throw new IOException();
+        }) == asset);
+        Assert(urls.Count == 6);
+        Reject(() => ProgramUpdate.ParseSigned("{}", Installed));
+        Reject(() => ProgramUpdate.ParseSigned("{\"payload\":\"{}\",\"signature\":\"x\"}", Installed));
+        if (args.Length > 0)
+        {
+            string signed = File.ReadAllText(args[0]);
+            var verified = ProgramUpdate.ParseSigned(signed, new Version(0, 0, 0));
+            Assert(verified != null && ProgramUpdate.ParseSigned(signed, verified.Version) == null);
+            Reject(() => ProgramUpdate.ParseSigned(signed.Replace("sha256:", "sha255:"), Installed));
+            if (args.Length > 1)
+            {
+                string directory = Path.Combine(Path.GetTempPath(), "sgsol-verify-" + Guid.NewGuid().ToString("N"));
+                try { verified.Unpack(args[1], directory); }
+                finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+            }
+        }
         using (var cancelled = new ManualResetEventSlim())
         {
             Assert(ProgramUpdate.Check(false, (url, accept, timeout, bypass, stop) => {
@@ -156,7 +178,7 @@ internal static class ProgramUpdateTest
                 else if (!single || url != Url) throw new IOException();
                 else Serve(url, first, last, output, stop);
             });
-            Assert(urls.Distinct().SequenceEqual(new[] { "https://ghfast.top/" + Url, "https://gh-proxy.com/" + Url, Url }
+            Assert(urls.Distinct().SequenceEqual(new[] { "https://ghfast.top/" + Url, "https://gh-proxy.com/" + Url, "https://ghproxy.net/" + Url, Url }
                 .SelectMany(url => new[] { url + "#part", url + "#whole" })));
             Assert(File.ReadAllBytes(path).SequenceEqual(Data));
 
@@ -170,7 +192,8 @@ internal static class ProgramUpdateTest
             });
             Assert(urls.Distinct().SequenceEqual(new[] { Api + "releases/tags/v1.2.3#proxy", Api + "releases/tags/v1.2.3",
                 "https://ghfast.top/" + Url + "#proxy", "https://ghfast.top/" + Url,
-                "https://gh-proxy.com/" + Url + "#proxy", "https://gh-proxy.com/" + Url, Url + "#proxy" }));
+                "https://gh-proxy.com/" + Url + "#proxy", "https://gh-proxy.com/" + Url,
+                "https://ghproxy.net/" + Url + "#proxy", "https://ghproxy.net/" + Url, Url + "#proxy" }));
             using (var cancelled = new ManualResetEventSlim())
             {
                 asset.Download(path, false, fail, (url, first, last, output, bypass, stop) => {

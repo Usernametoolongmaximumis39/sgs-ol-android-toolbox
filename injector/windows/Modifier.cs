@@ -15,7 +15,8 @@ internal static class Modifier {
         bool managed = (mode == "build" || mode == "script") && !ProgramUpdate.DirectScriptDownloads();
         var info = new ProcessStartInfo {
             FileName=Path.Combine(Home,"runtime","bin","java.exe"), WorkingDirectory=Home,
-            Arguments=(managed ? "-Dsgsol.github.managed=true " : "")
+            Arguments=(mode=="build" ? "-Dsun.net.http.allowRestrictedHeaders=true " : "")
+                +(managed ? "-Dsgsol.github.managed=true " : "")
                 +"-Xmx768m -Djava.net.useSystemProxies=true -Djavax.net.ssl.trustStoreType=Windows-ROOT -Djavax.net.ssl.trustStore=NONE -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp lib/* ApkEngine "
                 +mode+" "+Quote(Path.GetFullPath(input))+(output==null?"":" "+Quote(mode=="stock"?output:Path.GetFullPath(output))),
             UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true, RedirectStandardOutput=true,
@@ -96,7 +97,7 @@ internal sealed class MainForm : Form
 
     private static readonly Regex ScriptLine = new Regex(@"GitHub\s+脚本\s+v([^\s（(]+)");
     private static readonly Regex DeadlineLine = new Regex(
-        @"在\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})");
+        @"首次联网核验截止\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})");
     private static readonly Regex VersionLine = new Regex(
         @"版本(?:号)?\s*[:：]?\s*[vV]?([^\s（(，,；;）)]+)");
 
@@ -785,8 +786,8 @@ internal sealed class MainForm : Form
                 throw new IOException("引擎已结束，但未找到成品文件。");
             lastOutput = dest;
             forgeCanvas.SetOutputName(Path.GetFileName(dest));
-            string complete = string.IsNullOrEmpty(deadline) ? "成品已签名 · 24h 内免联网首启" :
-                "成品已签名 · 免联网首启截止 " + deadline;
+            string complete = string.IsNullOrEmpty(deadline) ? "成品已签名 · 启用需联网核验" :
+                "成品已签名 · 首次联网核验截止 " + deadline;
             forgeCanvas.SetForgeState(ForgeState.Completed, ForgeStage.VerifyOutput, 1f, complete);
             SetSummary(complete, ForgeColors.Jade);
             Log("成品已保存到 " + dest);

@@ -1,5 +1,7 @@
 import { ResourceScope } from '@toolbox/src/core/resources.js';
 import { withVisualValues } from '@toolbox/src/plugins/skins/local-presentation.js';
+import { bindSkinEffects, skinValues } from './skin-effects.mjs';
+import { createFormState, formButton, formCount } from './skin-forms.mjs';
 
 const backgroundEvent = 'BACKGROUND_USEDID_GOT';
 const chatChannels = new Set([3, 6, 7]);
@@ -17,11 +19,7 @@ function drawSkin(avatar, apply, args, { dynamic, form }) {
   finally { avatar.generalCard = general; }
 }
 
-function voiceSkin(general, { id, form }) {
-  return [general, { SkinId: id, skinId: id, SkinItemId: id, DySkinType: form, jueXingState: form }];
-}
-
-function bindSkinVoices(scope, seat, getSkins) {
+export function bindSkinVoices(scope, seat, getSkins) {
   const choiceFor = (general, skins) => general && !general.IsShibing && skins?.[general.CardId];
 
   for (const method of ['PlaySkillSound', 'PlaySkillHurtSound']) {
@@ -32,13 +30,35 @@ function bindSkinVoices(scope, seat, getSkins) {
       if (!skins) return play();
       const local = [seat.General, seat.General2].filter(general => choiceFor(general, skins));
       if (!local.length) return play();
-      const values = local.map(general => voiceSkin(general, choiceFor(general, skins)));
+      const values = local.flatMap(general => skinValues(seat, general, choiceFor(general, skins)));
       const findOwner = seat.GetSkillFromWhichGeneral;
+      const skill = args[0];
+      const exact = seat.GetGeneralBySkillIdOnlyId;
+      // Derived skills can match HasSkill (IsThis) but miss HasSkillOnlyId.
+      // The native SoundGeneralID and SoundSkinID both use the strict lookup.
+      const direct = exact?.call(seat, skill.ID);
+      const owner = direct ?? findOwner?.call(seat, skill.ID)
+        ?? seat.GetGeneralBySkillId?.(skill.ID);
+      if (local.includes(owner)) {
+        const choice = choiceFor(owner, skins);
+        if (!direct && typeof exact === 'function') {
+          values.push([seat, { GetGeneralBySkillIdOnlyId(id, ...rest) {
+            return id === skill.ID ? owner : exact.call(this, id, ...rest);
+          } }]);
+        }
+        if (typeof skill.SoundSkinID === 'function') {
+          const nativeSkin = skill.SoundSkinID;
+          values.push([skill, { SoundSkinID(target, ...rest) {
+            return target === seat ? choice.id : nativeSkin.call(this, target, ...rest);
+          } }]);
+        }
+      }
       if (method === 'PlaySkillSound' && typeof findOwner === 'function') {
         // The native mixer would otherwise randomly substitute equipped voice lines.
         values.push([seat, { GetSkillFromWhichGeneral(...ownerArgs) {
-          const owner = findOwner.apply(this, ownerArgs);
-          return local.includes(owner) ? null : owner;
+          if (ownerArgs[0] === skill.ID && local.includes(owner)) return null;
+          const resolved = findOwner.apply(this, ownerArgs);
+          return local.includes(resolved) ? null : resolved;
         } }]);
       }
       return withVisualValues(values, play);
@@ -51,7 +71,7 @@ function bindSkinVoices(scope, seat, getSkins) {
       if (this !== seat || !general || !(general.CardId === seat.GeneralId || general.CardId === seat.General2Id)) return play();
       const choice = choiceFor(general, getSkins());
       // IsSelf selects the custom voice mixer in this method. Let it play the resolved DeadSoundUrl.
-      return choice ? withVisualValues([voiceSkin(general, choice), [seat, { IsSelf: false }]], play) : play();
+      return choice ? withVisualValues([...skinValues(seat, general, choice), [seat, { IsSelf: false }]], play) : play();
     });
   }
 }
@@ -59,7 +79,7 @@ function bindSkinVoices(scope, seat, getSkins) {
 export function installAppearanceRenderer(runtime, game, current) {
   const scope = new ResourceScope();
   const dispatcher = runtime.dispatcher;
-  let seatScope, seat, ui, wallpaper, background, bubble, cardFace, cardBack;
+  let seatScope, seat, ui, wallpaper, background, bubble, cardFace, cardBack, transition;
   const avatars = new Map();
   const live = () => runtime.game.IsViewerOrReplay?.() === false && !!current();
   const selfSeat = () => live() ? runtime.game.SelfSeat : null;
@@ -91,8 +111,44 @@ export function installAppearanceRenderer(runtime, game, current) {
     if (!seat) return;
     seatScope = new ResourceScope();
     const target = seat, targetUi = ui;
-    bindSkinVoices(seatScope, target, () => selfSeat() === target && current()?.skins);
+    const applied = deputy => {
+      if (selfSeat() !== target || !targetUi || targetUi.destroyed) return;
+      const avatar = deputy ? targetUi.seatAvatarFu : targetUi.SeatAvatar ?? targetUi.seatAvatar;
+      const state = avatars.get(avatar);
+      const general = deputy ? target.General2 : target.General;
+      if (!general || general.IsShibing || state?.general !== general || avatar.destroyed
+          || avatar.GeneralCard !== general || !state.applied) return;
+      const choice = state.applied;
+      const vo = avatar.skinBaseVO;
+      if (choice.dynamic && (target.IsDead || avatar.isShowDyNamic === false
+          || vo?.ShowFormDynamic?.(choice.form) === false)) return { ...choice, dynamic: false };
+      return choice;
+    };
+    bindSkinVoices(seatScope, target, () => {
+      const skins = selfSeat() === target && current()?.skins;
+      if (!skins) return;
+      const result = {};
+      for (const deputy of [false, true]) {
+        const id = deputy ? target.General2Id : target.GeneralId;
+        if (skins[id]) result[id] = applied(deputy) ?? skins[id];
+      }
+      return result;
+    });
     if (!ui) return;
+    transition = bindSkinEffects(seatScope, ui, seat, applied);
+    if (typeof seat.on === 'function' && typeof seat.off === 'function') {
+      const use = event => {
+        const skill = event?.Skill;
+        if (!skill?.IsGeneral || selfSeat() !== target) return;
+        const owner = target.GetGeneralBySkillIdOnlyId?.(skill.ID) ?? target.GetGeneralBySkillId?.(skill.ID);
+        if (!owner) return;
+        for (const state of avatars.values()) {
+          if (state.general === owner && state.forms) state.forms.use(skill);
+        }
+      };
+      seat.on('USE_SKILL', use, use);
+      seatScope.add(() => target.off('USE_SKILL', use, use));
+    }
     const own = Object.getOwnPropertyDescriptor(target, 'AppearanceData');
     let native = own;
     for (let proto = Object.getPrototypeOf(target); !native && proto; proto = Object.getPrototypeOf(proto)) {
@@ -141,7 +197,9 @@ export function installAppearanceRenderer(runtime, game, current) {
     if (selected) {
       const dynamic = selected.dynamic && (choices.unlockDynamic || selected.nativeDynamic === true
         || (selected.id === equippedId && state.general.IsDynamic));
-      return { id: selected.id, form: selected.form, dynamic: !!dynamic };
+      let form = state.selection === selected && state.forms ? state.forms.form : selected.form;
+      if (avatar.skinBaseVO?.skinID === selected.id && avatar.skinBaseVO.FormCount < form) form = 1;
+      return { id: selected.id, form, dynamic: !!dynamic };
     }
     if (!choices?.unlockDynamic || state.general.IsDynamic) return null;
     const vo = avatar.skinBaseVO;
@@ -163,7 +221,14 @@ export function installAppearanceRenderer(runtime, game, current) {
           runtime.window.Laya?.timer?.clear(avatar, avatar.DynamicShowSkinMask);
         }
       };
+      const cancelPendingEntry = () => {
+        if (state.pending && state.pending === avatar.pendingDySkinArgs) avatar.pendingDySkinArgs = null;
+        state.pending = null;
+      };
       state.restore = () => {
+        cancelPendingEntry();
+        state.button?.update(null);
+        state.forms = state.selection = undefined;
         if (state.applied && !avatar.destroyed && avatar.GeneralCard === state.general) {
           clearPendingMask();
           state.applied = null;
@@ -171,13 +236,45 @@ export function installAppearanceRenderer(runtime, game, current) {
         }
       };
       state.draw = choice => {
+        cancelPendingEntry();
         if (!choice.dynamic) clearPendingMask();
-        const args = [choice.id, state.nativeArgs[1] ?? avatar.x, '', 0, choice.form, false, false];
-        const result = drawSkin(avatar, original, args, choice);
+        const previous = state.applied;
+        const selected = current()?.skins?.[state.id];
+        const changeForm = previous?.id === choice.id && previous.form !== choice.form;
+        const entry = !!selected && choice.dynamic && (!previous?.dynamic || previous.id !== choice.id);
+        const args = [choice.id, state.nativeArgs[1] ?? avatar.x, '', 0, choice.form, false, entry];
+        const pending = avatar.pendingDySkinArgs;
         state.applied = choice;
+        let result;
+        try { result = drawSkin(avatar, original, args, choice); }
+        catch (error) { state.applied = previous; throw error; }
+        if (avatar.pendingDySkinArgs !== pending) state.pending = avatar.pendingDySkinArgs;
+        const vo = avatar.skinBaseVO;
+        if (state.selection !== selected || state.vo !== vo) {
+          state.vo = vo;
+          state.selection = selected;
+          state.forms = selected && vo?.skinID === choice.id && formCount(vo) > 1
+            ? createFormState(vo, choice.form) : null;
+        }
+        if (changeForm && state.forms && vo.IsNewSkinSystem && vo.ShowFormDynamic?.(choice.form)) transition(choice);
         return result;
       };
+      seatScope.add(() => state.button?.dispose());
       seatScope.add(state.restore);
+      if (typeof avatar.onOpeningEndCreateDySkin === 'function') {
+        seatScope.patch(avatar, 'onOpeningEndCreateDySkin', apply => function (...args) {
+          const choice = state.applied;
+          if (!choice || this.GeneralCard !== state.general || selfSeat() !== seat) {
+            cancelPendingEntry();
+            return apply.apply(this, args);
+          }
+          const pending = this.pendingDySkinArgs;
+          if (pending && (pending[5] !== this.skinBaseVO || pending[3] !== choice.form || !choice.dynamic)) {
+            this.pendingDySkinArgs = null;
+          }
+          return drawSkin(this, apply, args, choice);
+        });
+      }
       if (typeof avatar.canShowDynamic === 'function') {
         seatScope.patch(avatar, 'canShowDynamic', apply => function (...args) {
           // The native image/effect callbacks run after SetSkin returns.
@@ -190,8 +287,14 @@ export function installAppearanceRenderer(runtime, game, current) {
         });
       }
       seatScope.patch(avatar, 'SetSkin', apply => function (...args) {
+        const [oldId, , , , oldForm] = state.nativeArgs;
         state.nativeArgs = args;
         if (current()?.skins?.[state.id]) {
+          const form = args[4];
+          if (state.forms && oldId === args[0] && form !== oldForm && Number.isInteger(form)
+              && form > 0 && form <= state.forms.count && (!oldId || oldId === state.applied?.id)) {
+            state.forms.form = form;
+          }
           const selected = desiredSkin(this, state);
           if (selected) return state.draw(selected);
         }
@@ -207,12 +310,26 @@ export function installAppearanceRenderer(runtime, game, current) {
     }
     if (state.general !== general || state.id !== id) {
       const form = general.JueXingState || general.DySkinType || 1;
-      Object.assign(state, { general, id, nativeArgs: [nativeId ?? 0, avatar.x, '', 0, form, false, false], applied: null });
+      Object.assign(state, { general, id, nativeArgs: [nativeId ?? 0, avatar.x, '', 0, form, false, false],
+        applied: null, forms: null, selection: undefined });
     }
+    state.forms?.hp(seat.Hp);
     const choice = desiredSkin(avatar, state);
-    if (sameSkin(choice, state.applied)) return;
-    if (choice) state.draw(choice);
-    else state.restore();
+    if (!sameSkin(choice, state.applied) || (choice && state.selection !== current()?.skins?.[id])) {
+      if (choice) state.draw(choice);
+      else state.restore();
+    }
+    if (state.forms && !state.button) {
+      state.button = formButton(runtime.window.Laya, avatar, () => {
+        if (!state.forms || seat.IsDead || state.selection !== current()?.skins?.[state.id]) return;
+        const choice = desiredSkin(avatar, state);
+        if (!choice) return;
+        state.forms.form = state.forms.form % state.forms.count + 1;
+        state.draw({ ...choice, form: state.forms.form });
+        state.button.update(state.forms.form);
+      });
+    }
+    state.button?.update(!seat.IsDead && state.forms?.form);
   }
 
   if (typeof dispatcher?.event === 'function') {

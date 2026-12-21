@@ -46,16 +46,6 @@ final class ScriptUpdates {
         }
     }
 
-    static String cacheEmbedded(Context app) throws IOException {
-        AtomicFile file = new AtomicFile(new File(app.getCacheDir(), "sgsol-toolbox-4399-built-in.js"));
-        byte[] contents;
-        try (InputStream input = app.getAssets().open("scripts/sgsol-toolbox-4399.js")) {
-            contents = read(input);
-        }
-        write(file, contents, 0);
-        return file.getBaseFile().getAbsolutePath();
-    }
-
     static void install(Context app, String pickedPath) throws Exception {
         File selected = new File(pickedPath).getCanonicalFile();
         File directory = new File(app.getCacheDir(), "selected_files").getCanonicalFile();

@@ -861,7 +861,7 @@ internal sealed class ForgeCanvas : Control
         {
             Caption(g, outputName, smallFont, ForgeColors.Text,
                 new RectangleF(672, 119, 189, 23), true);
-            Pill(g, new RectangleF(677, 147, 179, 23), "已签名 · 24h 内免联网首启", ForgeColors.Jade);
+            Pill(g, new RectangleF(677, 147, 179, 23), "已签名 · 启用需联网核验", ForgeColors.Jade);
         }
         else
         {

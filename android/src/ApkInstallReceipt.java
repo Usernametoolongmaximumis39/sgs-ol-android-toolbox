@@ -9,7 +9,7 @@ public final class ApkInstallReceipt {
     public static final String ASSET = "scripts/sgsol-toolbox-build.receipt";
     public static final int MAX = 2048;
     public static final long WINDOW_MS = 24L * 60 * 60 * 1000;
-    private static final String FORMAT = "SGSOL-APK-RELEASE-1";
+    private static final String FORMAT = "SGSOL-APK-RELEASE-2";
     public final long verifiedAt;
     public final ReleaseFeed.Release release;
 
@@ -40,7 +40,7 @@ public final class ApkInstallReceipt {
         return new ApkInstallReceipt(Long.parseLong(line[1]), signed);
     }
 
-    public boolean coversInstall(long installedAt, long now) {
-        return installedAt >= verifiedAt && installedAt <= now && installedAt - verifiedAt <= WINDOW_MS;
+    public boolean coversActivation(long serverTime) {
+        return serverTime >= verifiedAt && serverTime - verifiedAt <= WINDOW_MS;
     }
 }

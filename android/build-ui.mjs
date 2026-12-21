@@ -4,6 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+if (process.argv[3]) await build({
+  absWorkingDir: root,
+  entryPoints: ['android/src/load-embedded.js'],
+  outfile: process.argv[3],
+  bundle: true, format: 'iife', minify: true, platform: 'browser', target: 'chrome74',
+  charset: 'ascii', banner: { js: ';' },
+});
 const { outputFiles: [bundle] } = await build({
   absWorkingDir: root,
   entryPoints: ['android/src/overlay-ui.mjs'],

@@ -30,4 +30,4 @@ Get-FileHash -LiteralPath $out -Algorithm SHA256
 ```
 
 - 官服包名为 `com.gameabc.sgspad`，4399 为 `com.sanguosha.sgsolly.m4399`，小米为 `com.sanguosha.sgsolaxiaomi.mi`，九游为 `com.sanguosha.sgsolauc.uc`。若渠道有误、输入是拆分包或旧改包、发行签名不匹配，使用对应渠道完整原包。
-- 交付 APK 路径、渠道、游戏版本、脚本版本、SHA-256 和工具显示的安装时限。只有用户明确要求才安装。签名不匹配时由用户决定如何处理旧版及本地数据。
+- 交付 APK 路径、渠道、游戏版本、脚本版本、SHA-256 和工具显示的首次联网核验截止时间。说明每次启动都需联网，超时须先联网验证最新签名脚本。只有用户明确要求才安装。签名不匹配时由用户决定如何处理旧版及本地数据。

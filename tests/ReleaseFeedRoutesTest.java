@@ -25,7 +25,8 @@ public final class ReleaseFeedRoutesTest {
         String path="/gh/"+repo+"@main/release/"+JS;
         String[] urls={raw,"https://api.github.com/repos/"+repo+"/contents/release/"+JS+"?ref=main",
             "https://fastly.jsdelivr.net"+path,"https://cdn.jsdelivr.net"+path,
-            "https://ghfast.top/"+raw,"https://gh-proxy.com/"+raw};
+            "https://ghfast.top/"+raw,"https://gh-proxy.com/"+raw,
+            "https://gcore.jsdelivr.net"+path,"https://testingcf.jsdelivr.net"+path,"https://ghproxy.net/"+raw};
         for(int i=0;i<urls.length;i++)check(ReleaseFeed.address(i,JS).equals(urls[i]),"route "+i);
         for(String bad:new String[]{"../"+JS,JS+"?token=test",JS+"#x",raw,"private.json"})
             reject(()->ReleaseFeed.address(4,bad),"untrusted URL");
@@ -86,8 +87,15 @@ public final class ReleaseFeedRoutesTest {
             if(!META.equals(n) && r!=0)throw new IOException("offline");
             return bytes;
         });
-        check(seen.equals(Arrays.asList("1/"+META,"2/"+JS,"4/"+JS,"3/"+JS,"5/"+JS,"1/"+JS,"0/"+JS,
-            "2/"+SIG,"4/"+SIG,"3/"+SIG,"5/"+SIG,"1/"+SIG,"0/"+SIG)),"complete independent Raw fallback");
+        check(seen.equals(Arrays.asList("1/"+META,"2/"+JS,"5/"+JS,"1/"+JS,"8/"+JS,"6/"+JS,"4/"+JS,"3/"+JS,"7/"+JS,"0/"+JS,
+            "2/"+SIG,"5/"+SIG,"1/"+SIG,"8/"+SIG,"6/"+SIG,"4/"+SIG,"3/"+SIG,"7/"+SIG,"0/"+SIG)),"complete independent Raw fallback");
+        for(int i=6;i<=8;i++){
+            final int only=i;
+            check(ReleaseFeed.latest(null,null,(r,n,max)->{
+                if(r!=only)throw new IOException("blocked");
+                return files.get(n);
+            }).payload.sha.equals(saved.payload.sha),"single mirror "+i);
+        }
         seen.clear();
         ReleaseFeed.latest(null,null,(r,n,max)->{
             byte[] bytes=good.get(r,n,max);
@@ -96,7 +104,7 @@ public final class ReleaseFeedRoutesTest {
             }
             return bytes;
         });
-        check(seen.contains("4/"+JS) && seen.get(seen.size()-1).equals("4/"+SIG),"bad hash and bad signature must rotate");
+        check(seen.contains("5/"+JS) && seen.get(seen.size()-1).equals("5/"+SIG),"bad hash and bad signature must rotate");
         seen.clear();
         ReleaseFeed.latest(null,null,(r,n,max)->{
             byte[] bytes=good.get(r,n,max);
@@ -104,7 +112,7 @@ public final class ReleaseFeedRoutesTest {
                 return new String(bytes,UTF_8).replace(saved.payload.sha,ReleaseFeed.digest(new byte[0])).getBytes(UTF_8);
             return bytes;
         });
-        check(seen.contains("0/"+META),"stale API digest must recheck Raw");
+        check(seen.contains("5/"+META),"stale API digest must recheck a different endpoint");
         byte[] stale=new String(files.get(META),UTF_8).replace(saved.payload.sha,
             ReleaseFeed.digest(new byte[0])).getBytes(UTF_8);
         ReleaseFeed.Source wrongHint=(r,n,max)->{
@@ -133,7 +141,7 @@ public final class ReleaseFeedRoutesTest {
             if(r<2)throw new IOException("offline");
             return good.get(r,n,max);
         });
-        check(mirrored!=saved && seen.equals(Arrays.asList("2/"+META,"2/"+JS,"2/"+SIG)),
+        check(mirrored!=saved && seen.equals(Arrays.asList("5/"+META,"2/"+JS,"2/"+SIG)),
             "a public manifest cannot confirm cached bytes");
         ReleaseFeed.Release recovered=ReleaseFeed.latest(saved.payload,saved,(r,n,max)->{
             if(r<2 && n.equals(META))return "{}".getBytes(UTF_8);
@@ -150,7 +158,7 @@ public final class ReleaseFeedRoutesTest {
         reject(()->ReleaseFeed.latest(null,null,(r,n,max)->{
             seen.add(r+"/"+n); throw new IOException("not available");
         }),"total failure");
-        check(seen.equals(Arrays.asList("1/"+META,"0/"+META,"2/"+META,"4/"+META,"3/"+META,"5/"+META,"0/"+META)),
+        check(seen.equals(Arrays.asList("1/"+META,"5/"+META,"0/"+META,"2/"+META,"8/"+META,"6/"+META,"4/"+META,"3/"+META,"7/"+META,"0/"+META)),
             "every manifest, original last");
         reject(()->ReleaseFeed.latest(null,null,(r,n,max)->{
             if(r<2)throw new IOException("offline");
