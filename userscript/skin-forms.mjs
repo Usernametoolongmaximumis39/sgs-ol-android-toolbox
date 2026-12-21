@@ -107,44 +107,8 @@ export function createFormState(vo, initial) {
         else if (rule.kind === 'switch' && times % rule.times === 0) {
           this.form = skill.IsJueXingSkill ? 2 : 3 - this.form;
         }
-        // "多次" has no exact threshold. Wait for a native or manual change.
+        // "多次" has no exact threshold. Wait for a native change.
       }
     },
-  };
-}
-
-// Draw inside the native portrait so existing Android overlays need no new
-// bridge command. In dual-general mode each portrait has its own scrollRect.
-export function formButton(laya, avatar, advance) {
-  if (!laya?.Sprite || !laya.Text || !avatar.addChild) return;
-  const button = new laya.Sprite();
-  button.name = 'sgs-local-seat-form';
-  button.size(64, 36);
-  button.zOrder = 100;
-  button.mouseEnabled = true;
-  button.graphics.drawRect(0, 0, 64, 36, '#29201b', '#d8ad67', 2);
-  const caption = new laya.Text();
-  caption.size(64, 36);
-  caption.align = 'center';
-  caption.valign = 'middle';
-  caption.color = '#ffe2a6';
-  caption.fontSize = 18;
-  caption.mouseEnabled = false;
-  button.addChild(caption);
-  button.on(laya.Event.MOUSE_DOWN, button, event => event?.stopPropagation?.());
-  button.on(laya.Event.CLICK, button, event => {
-    event?.stopPropagation?.();
-    if (button.visible && !button.destroyed) advance();
-  });
-  avatar.addChild(button);
-  return {
-    update(form) {
-      if (button.destroyed) return;
-      button.visible = !!form;
-      if (!form) return;
-      button.pos((avatar.scrollRect?.x || 0) + 4, 8);
-      caption.text = `形态${form}`;
-    },
-    dispose() { if (!button.destroyed) button.destroy(true); },
   };
 }

@@ -1,7 +1,7 @@
 import { ResourceScope } from '@toolbox/src/core/resources.js';
 import { withVisualValues } from '@toolbox/src/plugins/skins/local-presentation.js';
 import { bindSkinEffects, skinValues } from './skin-effects.mjs';
-import { createFormState, formButton, formCount } from './skin-forms.mjs';
+import { createFormState, formCount } from './skin-forms.mjs';
 
 const backgroundEvent = 'BACKGROUND_USEDID_GOT';
 const chatChannels = new Set([3, 6, 7]);
@@ -135,7 +135,7 @@ export function installAppearanceRenderer(runtime, game, current) {
       return result;
     });
     if (!ui) return;
-    transition = bindSkinEffects(seatScope, ui, seat, applied);
+    transition = bindSkinEffects(seatScope, ui, seat, applied, runtime.window.Laya);
     if (typeof seat.on === 'function' && typeof seat.off === 'function') {
       const use = event => {
         const skill = event?.Skill;
@@ -227,7 +227,8 @@ export function installAppearanceRenderer(runtime, game, current) {
       };
       state.restore = () => {
         cancelPendingEntry();
-        state.button?.update(null);
+        transition.cancel(avatar);
+        state.skipChange = false;
         state.forms = state.selection = undefined;
         if (state.applied && !avatar.destroyed && avatar.GeneralCard === state.general) {
           clearPendingMask();
@@ -236,17 +237,27 @@ export function installAppearanceRenderer(runtime, game, current) {
         }
       };
       state.draw = choice => {
-        cancelPendingEntry();
-        if (!choice.dynamic) clearPendingMask();
         const previous = state.applied;
         const selected = current()?.skins?.[state.id];
-        const changeForm = previous?.id === choice.id && previous.form !== choice.form;
+        const same = previous?.id === choice.id && avatar.skinBaseVO?.skinID === choice.id;
+        const animate = same && previous.form !== choice.form && previous.dynamic && choice.dynamic
+          && state.forms && !seat.IsDead && avatar.isShowDyNamic !== false && state.vo.IsNewSkinSystem
+          && state.vo.ShowFormDynamic?.(choice.form) && avatar.skinBigSps?.SpineRole
+          && typeof avatar.skinBigSps.onEventChangeState === 'function';
+        // Let the current skill finish. The next refresh uses the latest form.
+        if (animate && ui.playingNewSpEffect) return;
+        const wait = animate && avatar.skinBigSps.SpineRole.visible !== false;
+        cancelPendingEntry();
+        transition.cancel(avatar);
+        if (same || !choice.dynamic) clearPendingMask();
+        state.skipChange = same && !!selected;
         const entry = !!selected && choice.dynamic && (!previous?.dynamic || previous.id !== choice.id);
-        const args = [choice.id, state.nativeArgs[1] ?? avatar.x, '', 0, choice.form, false, entry];
+        const args = [choice.id, state.nativeArgs[1] ?? avatar.x, '', 0, choice.form, !!wait, entry];
         const pending = avatar.pendingDySkinArgs;
         state.applied = choice;
         let result;
-        try { result = drawSkin(avatar, original, args, choice); }
+        const draw = () => drawSkin(avatar, original, args, choice);
+        try { result = wait ? transition.start(avatar, choice, draw) : draw(); }
         catch (error) { state.applied = previous; throw error; }
         if (avatar.pendingDySkinArgs !== pending) state.pending = avatar.pendingDySkinArgs;
         const vo = avatar.skinBaseVO;
@@ -256,11 +267,18 @@ export function installAppearanceRenderer(runtime, game, current) {
           state.forms = selected && vo?.skinID === choice.id && formCount(vo) > 1
             ? createFormState(vo, choice.form) : null;
         }
-        if (changeForm && state.forms && vo.IsNewSkinSystem && vo.ShowFormDynamic?.(choice.form)) transition(choice);
         return result;
       };
-      seatScope.add(() => state.button?.dispose());
       seatScope.add(state.restore);
+      if (typeof avatar.loadSkinComplete === 'function') {
+        seatScope.patch(avatar, 'loadSkinComplete', apply => function (...args) {
+          const load = () => apply.apply(this, args);
+          // The texture can finish after the transition. Skip the ordinary
+          // equipment flash only for this same-skin render.
+          return state.skipChange && this.skinBaseVO?.skinID === state.applied?.id && selfSeat() === seat
+            ? withVisualValues([[this, { isSkipChangeEffect: true }]], load) : load();
+        });
+      }
       if (typeof avatar.onOpeningEndCreateDySkin === 'function') {
         seatScope.patch(avatar, 'onOpeningEndCreateDySkin', apply => function (...args) {
           const choice = state.applied;
@@ -287,6 +305,10 @@ export function installAppearanceRenderer(runtime, game, current) {
         });
       }
       seatScope.patch(avatar, 'SetSkin', apply => function (...args) {
+        // Native OnChangeJueXingState re-enters SetSkin with waiting disabled.
+        // Keep the real equipped skin intact for restore.
+        if (state.applied && args[5] === false && args[0] === state.applied.id && args[4] === state.applied.form
+            && transition.owns(this)) return drawSkin(this, apply, args, state.applied);
         const [oldId, , , , oldForm] = state.nativeArgs;
         state.nativeArgs = args;
         if (current()?.skins?.[state.id]) {
@@ -296,11 +318,14 @@ export function installAppearanceRenderer(runtime, game, current) {
             state.forms.form = form;
           }
           const selected = desiredSkin(this, state);
+          if (selected && sameSkin(selected, state.applied) && transition.owns(this)) return;
           if (selected) return state.draw(selected);
         }
         // The renderer resolves the equipped skin to its native VO during SetSkin.
         // Read that result before enabling a local animation for a newly equipped skin.
         clearPendingMask();
+        transition.cancel(this);
+        state.skipChange = false;
         state.applied = null;
         const result = apply.apply(this, args);
         const unlocked = desiredSkin(this, state);
@@ -309,9 +334,10 @@ export function installAppearanceRenderer(runtime, game, current) {
       });
     }
     if (state.general !== general || state.id !== id) {
-      const form = general.JueXingState || general.DySkinType || 1;
+      transition.cancel(avatar);
+      const form = general.DySkinType || general.JueXingState || 1;
       Object.assign(state, { general, id, nativeArgs: [nativeId ?? 0, avatar.x, '', 0, form, false, false],
-        applied: null, forms: null, selection: undefined });
+        applied: null, forms: null, selection: undefined, skipChange: false });
     }
     state.forms?.hp(seat.Hp);
     const choice = desiredSkin(avatar, state);
@@ -319,17 +345,6 @@ export function installAppearanceRenderer(runtime, game, current) {
       if (choice) state.draw(choice);
       else state.restore();
     }
-    if (state.forms && !state.button) {
-      state.button = formButton(runtime.window.Laya, avatar, () => {
-        if (!state.forms || seat.IsDead || state.selection !== current()?.skins?.[state.id]) return;
-        const choice = desiredSkin(avatar, state);
-        if (!choice) return;
-        state.forms.form = state.forms.form % state.forms.count + 1;
-        state.draw({ ...choice, form: state.forms.form });
-        state.button.update(state.forms.form);
-      });
-    }
-    state.button?.update(!seat.IsDead && state.forms?.form);
   }
 
   if (typeof dispatcher?.event === 'function') {

@@ -17,7 +17,7 @@ function table(t) {
     ShowFormDynamic: form => form <= FormCount,
     DynamicSkinBigSkeletonUrlNew(form) { return this.skinID + '_' + form + '/{0}/{0}.skel'; },
   });
-  const catalogue = { 7: vo(7), 8: vo(8), 82: vo(82, 2, '发动制衡切换形态'), 92: vo(92, 3) };
+  const catalogue = { 7: vo(7), 8: vo(8), 82: vo(82, 2, '发动驱虎转换形态'), 92: vo(92, 3, '制衡为1形态 救援为3形态') };
   const general = CardId => ({
     CardId, skinId: CardId, IsDynamic: false, jueXingState: 1,
     get SkinId() { return this.skinId; },
@@ -42,27 +42,40 @@ function table(t) {
     PlayDeadSound(owner) { return this.IsSelf ? 'mixed' : owner.DeadSoundUrl; },
   };
   class Sprite {
-    graphics = { drawRect() {} };
-    handlers = {};
-    on(key, caller, fn) { this.handlers[key] = fn; }
-    size() {}
-    pos() {}
-    addChild(child) { this.child = child; }
+    pos(x, y) { Object.assign(this, { x, y }); }
+    scale(x, y) { this.scaleX = x; this.scaleY = y; }
+    addChild(child) { this.child = child; child.parent = this; }
     destroy() { this.destroyed = true; }
   }
+  class Rectangle {
+    constructor(x, y, width, height) { Object.assign(this, { x, y, width, height }); }
+  }
   const avatar = owner => Object.assign(new Sprite(), {
+    scrollRect: new Rectangle(owner === main ? 0 : 47, 0, owner === main ? 146 : 73, 225),
     generalCard: owner,
     GeneralCard: owner, skinBaseVO: catalogue[owner.CardId],
     canShowDyNamic() { return this.generalCard.IsDynamic; },
     canShowDynamic() { return this.generalCard.IsDynamic; },
+    loadSkinComplete() { return this.isSkipChangeEffect ? 'idle' : 'flash'; },
     SetSkin(id, x, offset, zoom, form, wait, entry) {
+      if (wait && this.skinBigSps && this.skinBigSps.JuexingState !== form) {
+        this.skinBigSps.onEventChangeState = () => this.SetSkin(id, x, offset, zoom, form, false, false);
+        ui.onPlayNewSpEffect(4);
+        return;
+      }
       this.skinBaseVO = catalogue[id];
       this.generalCard.JueXingState = form;
       this.drawn = [id, form, entry];
+      this.skinBigSps = null;
       if (entry) this.pendingDySkinArgs = [x, offset, zoom, form, entry, this.skinBaseVO];
+      else if (this.generalCard.IsDynamic) this.createSpine(form);
+    },
+    createSpine(form) {
+      this.skinBigSps = { JuexingState: form, SpineRole: { visible: true }, onEventChangeState() {} };
     },
     onOpeningEndCreateDySkin() {
       if (this.pendingDySkinArgs && this.generalCard.IsDynamic) this.started = this.pendingDySkinArgs[3];
+      if (this.started) this.createSpine(this.started);
       this.pendingDySkinArgs = null;
     },
   });
@@ -77,8 +90,9 @@ function table(t) {
       return this.onPlayNewSpEffect(2, event, skill);
     },
     onPlayNewSpEffect(type) {
-      if (!seat.General.IsDynamic) return false;
-      this.playingNewSpEffect = {};
+      if (!seat.General.IsDynamic || this.noEffects) return false;
+      this.playingNewSpEffect = new Sprite();
+      this.playingNewSpEffect.scale(-2, 2);
       this.playingSkinVo = catalogue[seat.SkinItemID];
       return [type, seat.SkinItemID, seat.DySkinType];
     },
@@ -88,20 +102,21 @@ function table(t) {
     },
     onLoadSpineComplete() { return seat.DySkinType; },
     aniNewcallBack() { this.playingNewSpEffect = null; return seat.DySkinType; },
+    interruptPlayingNewSpEffect() { this.playingNewSpEffect = null; },
   };
   const choices = { unlockDynamic: true, skins: {
     7: { id: 82, form: 1, dynamic: true }, 8: { id: 92, form: 3, dynamic: true },
   } };
   let dispose;
   const runtime = {
-    window: { Laya: { Sprite, Text: Sprite, Event: { CLICK: 'click', MOUSE_DOWN: 'down' } } },
+    window: { Laya: { Sprite, Rectangle } },
     game: { SelfSeat: seat, IsViewerOrReplay: () => false },
     scene: () => ({ SelfSeatUi: ui }), cleanup(fn) { dispose = fn; },
   };
   const refresh = installAppearanceRenderer(runtime, {}, () => choices);
   t.after(() => dispose());
   refresh();
-  const skill = { ID: 10, IsGeneral: true, SkillName: '制衡', SoundSkinID: () => 99 };
+  const skill = { ID: 10, IsGeneral: true, SkillName: '驱虎', SoundSkinID: () => 99 };
   return { runtime, seat, ui, main, deputy, primary, secondary, choices, skill, refresh, listeners };
 }
 
@@ -110,15 +125,29 @@ test('开局延迟、出牌、限定技、技能追击及语音使用当前形�
   assert.deepEqual(primary.drawn, [82, 1, true]);
   primary.onOpeningEndCreateDySkin();
   assert.equal(primary.started, 1);
+  assert.equal(primary.child, undefined);
+  listeners.get('USE_SKILL')({ Skill: { ...skill, SkillName: '节命' } });
+  refresh();
+  assert.equal(ui.playingNewSpEffect, undefined);
   assert.equal(ui.doPlaySkinRoundEffect(), 82);
   assert.equal(ui.skinHasXDJXSkill(skill), 82);
   assert.deepEqual(ui.playUseCardTypeAni(), [3, 82, 1]);
   ui.aniNewcallBack();
   listeners.get('USE_SKILL')({ Skill: skill });
   refresh();
-  assert.deepEqual(primary.drawn, [82, 2, false]);
+  assert.deepEqual(primary.drawn, [82, 1, true]);
+  const layer = primary.child, effect = ui.playingNewSpEffect;
+  assert.equal(effect.parent, layer);
+  assert.deepEqual(layer.scrollRect, primary.scrollRect);
+  assert.deepEqual([effect.x, effect.y, effect.scaleX, effect.scaleY], [73, 112.5, -1, 1]);
+  assert.equal(ui.aniEventNew(0, '', { name: 'Ahide' }), undefined);
+  assert.equal(primary.skinBigSps.SpineRole.visible, false);
   assert.equal(ui.aniEventNew(0, '', { name: 'Bshow' }), undefined);
+  assert.deepEqual(primary.drawn, [82, 2, false]);
+  assert.equal(primary.loadSkinComplete(), 'idle');
+  assert.equal(primary.isSkipChangeEffect, undefined);
   ui.aniNewcallBack();
+  assert.equal(layer.destroyed, true);
   assert.deepEqual(ui.playGeneralSpEffect({}, skill), [2, 82, 2]);
   assert.equal(ui.onLoadSpineComplete(), 2);
   assert.equal(ui.aniEventNew(0, '', { name: 'Skill' }), '82_2/{0}/{0}.skel');
@@ -132,16 +161,22 @@ test('开局延迟、出牌、限定技、技能追击及语音使用当前形�
 
 test('副将独立切换，动态开关、恢复和观战不残留本地效果', t => {
   const { runtime, seat, ui, deputy, primary, secondary, choices, skill, refresh, listeners } = table(t);
-  const second = { ...skill, ID: 20 };
+  const second = { ...skill, ID: 20, SkillName: '制衡' };
+  secondary.onOpeningEndCreateDySkin();
   assert.deepEqual(ui.playGeneralSpEffect({}, second), [2, 92, 3]);
-  ui.aniNewcallBack();
-  secondary.child.handlers.click();
+  listeners.get('USE_SKILL')({ Skill: second });
   refresh();
+  assert.deepEqual(secondary.drawn, [92, 3, true]);
+  ui.aniNewcallBack();
+  refresh();
+  assert.equal(ui.playingSkinVo.skinID, 92);
+  assert.equal(secondary.child.x, 47);
+  assert.equal(secondary.child.scrollRect.width, 73);
+  ui.aniNewcallBack(); // missing Bshow
   assert.deepEqual(secondary.drawn, [92, 1, false]);
   assert.deepEqual(primary.drawn, [82, 1, true]);
   assert.deepEqual(seat.PlaySkillSound(second), [92, 1, 92]);
   assert.deepEqual(seat.PlayDeadSound(deputy), [92, 1]);
-  ui.aniNewcallBack();
   choices.unlockDynamic = false;
   refresh();
   assert.equal(primary.pendingDySkinArgs, null);
@@ -153,23 +188,67 @@ test('副将独立切换，动态开关、恢复和观战不残留本地效果',
   refresh();
   assert.equal(ui.doPlaySkinRoundEffect(), 7);
   assert.equal(seat.PlaySkillSound(second), 'mixed');
-  assert.equal(primary.child.visible, false);
-  assert.equal(secondary.child.visible, false);
+  assert.equal(primary.child, undefined);
+  assert.equal(secondary.child.destroyed, true);
   runtime.game.IsViewerOrReplay = () => true;
   refresh();
-  assert.equal(primary.child.destroyed, true);
   assert.equal(listeners.size, 0);
 });
 
-test('原画的有效形态变化可以跟随，普通重绘不会重置手选形态', t => {
-  const { seat, primary, refresh, main } = table(t);
+test('跟随原画的有效形态变化，普通重绘不会重置自动切换的形态', t => {
+  const { seat, primary, refresh, main, skill, listeners, ui } = table(t);
   primary.SetSkin(0, 0, '', 0, 1);
   primary.SetSkin(0, 0, '', 0, 2);
   refresh();
   assert.deepEqual(seat.PlayDeadSound(main), [82, 2]);
-  primary.child.handlers.click();
+  const first = ui.playingNewSpEffect;
+  ui.aniEventNew(0, '', { name: 'Ahide' });
+  listeners.get('USE_SKILL')({ Skill: skill });
+  refresh();
+  assert.equal(ui.playingNewSpEffect, first);
+  ui.aniEventNew(0, '', { name: 'Bshow' });
+  ui.aniNewcallBack();
+  refresh();
+  assert.ok(ui.playingNewSpEffect && ui.playingNewSpEffect !== first);
   primary.SetSkin(0, 0, '', 0, 2);
+  ui.aniEventNew(0, '', { name: 'Bshow' });
+  ui.aniNewcallBack();
   assert.deepEqual(seat.PlayDeadSound(main), [82, 1]);
+  assert.deepEqual(primary.drawn, [82, 1, false]);
+});
+
+test('动画资源一直未返回时结束等待，不留遮罩', t => {
+  const { ui, primary, refresh, skill, listeners } = table(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  primary.onOpeningEndCreateDySkin();
+  listeners.get('USE_SKILL')({ Skill: skill });
+  refresh();
+  ui.aniEventNew(0, '', { name: 'Ahide' });
+  t.mock.timers.tick(6000);
+  assert.deepEqual(primary.drawn, [82, 2, false]);
+  assert.equal(primary.child.destroyed, true);
+  assert.equal(ui.playingNewSpEffect, null);
+});
+
+test('禁用特效、转场中断与退出本地换肤均能正常收尾', t => {
+  const { ui, primary, refresh, skill, listeners, choices } = table(t);
+  primary.onOpeningEndCreateDySkin();
+  const use = () => { listeners.get('USE_SKILL')({ Skill: skill }); refresh(); };
+  ui.noEffects = true;
+  use();
+  assert.deepEqual(primary.drawn, [82, 2, false]);
+  ui.noEffects = false;
+  use();
+  ui.interruptPlayingNewSpEffect();
+  assert.deepEqual(primary.drawn, [82, 1, false]);
+  use();
+  ui.aniEventNew(0, '', { name: 'Ahide' });
+  delete choices.skins;
+  refresh();
+  assert.equal(primary.child.destroyed, true);
+  assert.equal(ui.playingNewSpEffect, null);
+  assert.deepEqual(primary.drawn, [7, 1, false]);
+  assert.equal(primary.loadSkinComplete(), 'flash');
 });
 
 test('依据明确体力、次数和多形态条件切换，模糊条件不猜次数', () => {
