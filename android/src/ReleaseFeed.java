@@ -22,14 +22,14 @@ public final class ReleaseFeed {
     private static final String CDN_PATH = "/gh/"+REPO+"@main/release/";
     private static final String[] BASE = { RAW, API, "https://fastly.jsdelivr.net"+CDN_PATH,
         "https://cdn.jsdelivr.net"+CDN_PATH, "https://ghfast.top/"+RAW, "https://gh-proxy.com/"+RAW,
-        "https://gcore.jsdelivr.net"+CDN_PATH, "https://testingcf.jsdelivr.net"+CDN_PATH, "https://ghproxy.net/"+RAW };
+        "https://gcore.jsdelivr.net"+CDN_PATH, "https://testingcf.jsdelivr.net"+CDN_PATH, "https://ghproxy.net/"+RAW, "https://gh.monlor.com/"+RAW };
     private static final String[] ROUTES = {"GitHub Raw","GitHub API","Fastly jsDelivr","jsDelivr","ghfast.top","gh-proxy.com",
-        "Gcore jsDelivr","Cloudflare jsDelivr","ghproxy.net"};
+        "Gcore jsDelivr","Cloudflare jsDelivr","ghproxy.net","gh.monlor.com"};
     // A fresh GitHub response can confirm a cached signature. CDN manifests
     // are only hints. Keep the original Raw address as the last retry.
     // Include a mirror in the first four attempts even with both system and
     // direct transports. A blocked GitHub host must not fill every slot.
-    private static final int[] MANIFESTS = {1,5,0,2,8,6,4,3,7,0}, FILES = {2,5,1,8,6,4,3,7,0};
+    private static final int[] MANIFESTS = {1,5,0,2,9,8,6,4,3,7,0}, FILES = {2,5,1,9,8,6,4,3,7,0};
     private static final int RANGE_THRESHOLD = 512 * 1024, PARTS = 4;
     private static final String PREFIX = "SGS4399-TOOLBOX-1:";
     static final String UPDATE_SPKI = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqAGO0x6fMdtt0UOf1DhmlnvhMqsZHpnLqjY3qcDlogzY/9J+Pi6xdvatCZZPlD7y4q0FGAmDB2iQazrNwrtC1tAzwMXvGzoyEQGPP/Wzs1wwhJAUHU2O+WFYQK6yxqz5uCh6nWz6uOfL+NB4ypCIcXVGzAEm4CSisuKTbHWrVJAnwXywFDftCUuS5Fv9eLXcjVlOrGxpAxTh0aQ5E0tJMon5Jk+G7fLN3cCpAxiQ8iqcxgr6Ib/xuRENgCY9/qhu+ZOXgRTG+JvuOjq3S88Lo2vfDwf6ngA3XGIa3cEtcfGTYEtE3SvmiU2QrwNBPw68ApxI22eRhSRgpNf7hKHFAwIDAQAB";

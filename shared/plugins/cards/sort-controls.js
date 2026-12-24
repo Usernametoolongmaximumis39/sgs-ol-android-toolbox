@@ -1,4 +1,5 @@
 import { panelViewport, reportPanelOverflow } from '../../shared/panel-viewport.js';
+import { canvasTurn } from '../../shared/card-reveals.js';
 
 const SORT_WIDTH = 136, AUTO_WIDTH = 34, HEIGHT = 24, LIFT = HEIGHT / 4;
 const HINT_GAP = 4;
@@ -87,12 +88,13 @@ export function createSortControls(ctx, { sort, lock, toggleAutoPlay }) {
     if (dragOffset || !hintFits) hint.visible = false;
   }
   function endDrag(save = true) {
+    dragging?.stopMouse?.();
     if (dragging?.position) {
       for (const item of buttons) item.hover = false;
       if (save && root?.visible && !root.destroyed) {
         const base = sortControlsOrigin(container);
         offset = { x: root.x - base.x, y: root.y - base.y };
-        settings.set('nativeSortOffset', offset);
+        settings.set('nativeSortOffset', offset, true);
       }
     }
     dragging = null;
@@ -106,19 +108,53 @@ export function createSortControls(ctx, { sort, lock, toggleAutoPlay }) {
     clearPress();
     if (root && !root.destroyed) place();
   }
-  function moveDrag(event) {
-    if (!dragging || touchId(event) !== dragging.touchId) return;
-    const point = readPoint(); if (!point) { clearPress(); return; }
+  function dragTo(point, client) {
     const dx = point.x - dragging.point.x, dy = point.y - dragging.point.y;
     if (!dragging.position) {
       // Measure the initial movement in screen pixels, independent of game scale.
-      const client = clientPoint(event, dragging.touchId), start = dragging.client;
+      const start = dragging.client;
       const distance = client && start ? Math.hypot(client.x - start.x, client.y - start.y) : Math.hypot(dx, dy);
       if (distance < (dragging.touchId === null ? MOUSE_DRAG_DISTANCE : TOUCH_DRAG_DISTANCE)) return;
       lastSortClick = null;
     }
     dragging.position = { x: dragging.startOffset.x + dx, y: dragging.startOffset.y + dy };
     place();
+  }
+  function moveDrag(event) {
+    if (!dragging || touchId(event) !== dragging.touchId) return;
+    // A release in the parent page never reaches this stage. Keep the last
+    // held position, not the next hover. A real mouseup still commits its end point.
+    const native = event?.nativeEvent;
+    if (dragging.touchId === null && native?.isTrusted && native.type === 'mousemove') {
+      dragging.lastMove = native;
+      if (native.buttons === 0) { clearPress(true); return; }
+    }
+    const point = readPoint(); if (!point) { clearPress(); return; }
+    dragTo(point, clientPoint(event, dragging.touchId));
+  }
+  // At high refresh rates Laya can skip the first held mousemove after a
+  // hover. A quick out-and-back then looks like a tap. Only supplement the
+  // canvas during a press already accepted by this native bar. A delivered
+  // stage event always owns the position. Never synthesize or consume input.
+  function followMouse(press, down) {
+    if (press.touchId !== null || !press.client || !down?.isTrusted || down.type !== 'mousedown') return;
+    const laya = window.Laya ?? window.laya, stage = laya.stage;
+    const canvas = gameCanvas(window, laya);
+    if (!canvas?.addEventListener || down.target !== canvas || down.sourceCapabilities?.firesTouchEvents) return;
+    const startX = stage.mouseX, startY = stage.mouseY;
+    press.stopMouse = scope.listen(canvas, 'mousemove', event => {
+      if (dragging !== press || press.lastMove === event || !event.isTrusted || event.target !== canvas) return;
+      if (!(event.buttons & 1)) { clearPress(true); return; }
+      if (!root?.visible || root.destroyed || container.destroyed) return;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const u = (event.clientX - press.client.x) / rect.width, v = (event.clientY - press.client.y) / rect.height;
+      const turn = canvasTurn(window);
+      const [dx, dy] = turn === 90 ? [v, -u] : turn === 270 ? [-v, u] : turn === 180 ? [-u, -v] : [u, v];
+      const global = new laya.Point(startX + dx * stage.width, startY + dy * stage.height);
+      const point = container.globalToLocal(global, true);
+      if (Number.isFinite(point?.x) && Number.isFinite(point.y)) dragTo(point, { x: event.clientX, y: event.clientY });
+    }, { passive: true });
   }
   function finishDrag(event) {
     if (!dragging || touchId(event) !== dragging.touchId) return;
@@ -215,7 +251,7 @@ export function createSortControls(ctx, { sort, lock, toggleAutoPlay }) {
       const previous = lastSortClick;
       lastSortClick = null;
       if (mode === 'spacing') {
-        settings.set('handGroupSpacing', settings.get('handGroupSpacing', true) === false);
+        settings.set('handGroupSpacing', settings.get('handGroupSpacing', true) === false, true);
         container?.invalidateLayoutHandCard?.();
       } else if (mode === 'auto-play') autoMode = toggleAutoPlay(false);
       else {
@@ -268,8 +304,15 @@ export function createSortControls(ctx, { sort, lock, toggleAutoPlay }) {
       const base = sortControlsOrigin(container);
       const startOffset = { x: root.x - base.x, y: root.y - base.y };
       dragging = { point, startOffset, touchId: id, target: event?.target, client: clientPoint(event, id), pressedAt: event?.nativeEvent?.timeStamp };
+      followMouse(dragging, event?.nativeEvent);
     });
-    root.on('mouseup', root, event => { event?.stopPropagation?.(); finishDrag(event); });
+    root.on('mouseup', root, event => {
+      // A card press can end here. Let that release reach the native stage
+      // so the hand clears its pending drag before the next hover.
+      if (!dragging || touchId(event) !== dragging.touchId) return;
+      event?.stopPropagation?.();
+      finishDrag(event);
+    });
     const stopClick = event => event?.stopPropagation?.();
     root.on('click', root, stopClick); root.on('doubleclick', root, stopClick);
     const stage = laya.stage;

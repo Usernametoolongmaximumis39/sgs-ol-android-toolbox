@@ -25,11 +25,11 @@ internal sealed class ProgramUpdate
     private const string RawRoot = "https://raw.githubusercontent.com/" + Repo + "/main/release/";
     private const string Contents = ContentsRoot + "injector-update.json?ref=main";
     private const string Manifest = RawRoot + "injector-update.json";
-    private const string Fast = "https://ghfast.top/", Proxy = "https://gh-proxy.com/", Relay = "https://ghproxy.net/";
+    private const string Fast = "https://ghfast.top/", Proxy = "https://gh-proxy.com/", Relay = "https://ghproxy.net/", Monlor = "https://gh.monlor.com/";
     private const string SignedFile = "injector-update.signed.json";
     private const string CdnPath = "/gh/" + Repo + "@main/release/";
     private static readonly string[] Mirrors = {
-        Proxy + RawRoot, "https://fastly.jsdelivr.net" + CdnPath, Relay + RawRoot,
+        Proxy + RawRoot, "https://fastly.jsdelivr.net" + CdnPath, Relay + RawRoot, Monlor + RawRoot,
         "https://gcore.jsdelivr.net" + CdnPath, Fast + RawRoot,
         "https://cdn.jsdelivr.net" + CdnPath, "https://testingcf.jsdelivr.net" + CdnPath
     };
@@ -493,6 +493,7 @@ internal sealed class ProgramUpdate
         if (api != null) urls.Add(api);
         urls.Add(Fast + assetUrl);
         urls.Add(Proxy + assetUrl);
+        urls.Add(Monlor + assetUrl);
         urls.Add(Relay + assetUrl);
         urls.Add(assetUrl);
         var jobs = new List<Func<CancellationToken, bool>>();
@@ -545,7 +546,7 @@ internal sealed class ProgramUpdate
         {
             string zip = Path.Combine(staging, "update.zip");
             string unpacked = Path.Combine(staging, "unpacked");
-            Download(zip, Direct(assetUrl, assetApi ?? TagApi, Fast + assetUrl, Proxy + assetUrl, Relay + assetUrl), ReadRelease, Transfer);
+            Download(zip, Direct(assetUrl, assetApi ?? TagApi, Fast + assetUrl, Proxy + assetUrl, Monlor + assetUrl, Relay + assetUrl), ReadRelease, Transfer);
             Unpack(zip, unpacked);
             CopyPlatformTools(existingPlatformTools, unpacked);
             string installed = Path.Combine(versionsFolder, "v" + Version.ToString(3));

@@ -94,3 +94,10 @@ test('观虚按摸牌顺序记顶，诫厉展示部分明牌时不抹去其他�
   assert.deepEqual(g.top, [3, 2, 1, 4, 5]);
   assert.deepEqual(g.state.cards[9].locations, [zoneKey(5, 1)]);
 });
+
+test('观骨只把牌堆目标的三元组牌号按顺序记为牌顶', () => {
+  const g = game();
+  g.send('GsCRoleOptTargetNtf', { spell_id: 3266, spell_caster_seat: 0, target_seat_id: 255,
+    opt_type: 29, param: 0, datas: [0, 3, 8, 0, 2, 9, 0] });
+  assert.deepEqual(g.top.slice(0, 2), [3, 2]);
+});

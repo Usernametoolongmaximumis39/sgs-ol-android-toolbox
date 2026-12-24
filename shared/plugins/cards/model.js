@@ -1,6 +1,7 @@
 import { legacyReveal } from './legacy-reveals.js';
 import { legacyEvent, legacyBeforeMove, legacyAfterMove } from './legacy-moves.js';
 import { reduceSkillHints } from './skill-hints.js';
+import { rememberSources, pruneSources } from './source-memory.js';
 import { cardFieldNames, cardPacketWrappers } from '../../shared/card-packet-fields.js';
 /** Card observations are public client facts. Unknown transfers retain possibilities. */
 export const REFERENCE = Object.freeze({
@@ -10,6 +11,8 @@ export const REFERENCE = Object.freeze({
 export const POSITION = Object.freeze({ bottom: 0, top: 0xff00, unknown: 0xff02 });
 export const ZONE_NAMES = Object.freeze({ 0: '游戏外', 1: '牌堆', 2: '弃牌', 3: '处理区', 4: '武将标记', 5: '手牌', 6: '装备', 7: '判定', 8: '技能弹窗', 9: '洗牌', 10: '交换临时区', 11: '弃牌临时区', 12: '回收区' });
 const GLOBAL_ZONES = new Set([0, 1, 2, 3, 8, 9, 12]);
+// HuaGuang's weapon, armour and treasure are never candidates for a hidden hand gain.
+const CAILIAN = new Set([31272, 31273, 31274]);
 const START_TOP_SKILLS = new Set([0xc88, 0x1b63, 0x3db, 0x3dc, 0xf3f]);
 const QIEYI = 3652;
 // Their packets require correlated, multi-step interpretation in the reference.
@@ -102,10 +105,16 @@ export function wasSeen(state, id) {
     state.zones[zoneKey(1)]?.top?.includes(id) || state.zones[zoneKey(1)]?.bottom?.includes(id));
 }
 
+// Whole-game sightings still matter for hand inference after a reshuffle.
+export function seenInCycle(state, id) {
+  return !state.cards[id]?.reshuffled && wasSeen(state, id);
+}
+
 function locate(state, id, key, seq, tag, observed = true) {
   const seen = wasSeen(state, id);
   const item = card(state, id);
   item.seen = seen || observed;
+  if (observed && item.reshuffled) delete item.reshuffled;
   item.locations = [key];
   item.lastSeq = seq;
   if (tag && !item.tags.includes(tag)) item.tags = [...item.tags, tag].slice(-5);
@@ -181,6 +190,7 @@ function snapshot(state, data, seq) {
       if (item.locations.some(key => keys.has(key))) item.locations = [...new Set(item.locations.map(key => keys.has(key) ? '?' : key))];
     }
   }
+  let selfCount = null;
   for (const source of data.seats || []) {
     const seatId = int(source.seatId ?? source.index ?? source.Index);
     if (!validSeat(seatId)) continue;
@@ -192,20 +202,28 @@ function snapshot(state, data, seq) {
     const visible = source.knownHandCardIds ?? source.handShowCardIDs ?? source.HandShowCardIDs ?? [];
     const own = seatId === state.selfSeatId ? source.handCardIds ?? source.handCards : undefined;
     const count = int(source.handCount);
+    if (seatId === state.selfSeatId) selfCount = count;
     // The public count can reach zero before the shown card cache clears.
     const ids = count === 0 && own == null ? [] : cardIds(own ?? visible);
     reveal(state, ids, zoneKey(5, seatId), seq, count, count === 0 || Array.isArray(own));
   }
   if (validSeat(state.selfSeatId) && data.handCardIds) {
     const ids = cardIds(data.handCardIds);
-    reveal(state, ids, zoneKey(5, state.selfSeatId), seq, ids.length, true);
+    // The seat count can already include an entire batch while the list of
+    // rendered cards is still filling in. The top-level copy is no more
+    // authoritative than the same partial list on the seat.
+    reveal(state, ids, zoneKey(5, state.selfSeatId), seq, Math.max(ids.length, selfCount ?? 0), true);
   }
   flags(state);
 }
 
 function recent(state, seatId, ids, observed = true) {
   if (!validSeat(seatId) || !ids.length) return;
-  if (observed) for (const id of ids) card(state, id).seen = true;
+  if (observed) for (const id of ids) {
+    const item = card(state, id);
+    item.seen = true;
+    if (item.reshuffled) delete item.reshuffled;
+  }
   state.recentBySeat[seatId] = ids.at(-1);
   if (Number(seatId) === state.currentSeatId) state.recentCurrent = ids.at(-1);
 }
@@ -510,6 +528,14 @@ function move(state, data, seq) {
   const to = zoneKey(data.ToZone, data.ToID, data.ToZoneParam);
   const source = zone(state, from), target = zone(state, to);
   const skill = Number(data.SpellID) || 0, moveType = int(data.MoveType);
+  // A display destination does not move a hand card in Mode_Only_Show.
+  if (source.kind === 5 && moveType === MOVE_ONLY_SHOW && skill === 83) {
+    if (validSeat(source.seatId) && count === 1 && data.CardIDs?.length === 1 && validPileIds(data.CardIDs)) {
+      reveal(state, data.CardIDs, from, seq);
+      (state.origins ||= {})[data.CardIDs[0]] = { at: from, holder: source.seatId, skill, shown: true };
+    }
+    return;
+  }
   const zuilunLift = skill === ZUILUN && source.kind === 1 && zuilunDisplayZone(target.kind) && count <= 3;
   const zuilunReturn = skill === ZUILUN && zuilunDisplayZone(source.kind) && target.kind === 1;
   const zuilunTake = skill === ZUILUN && zuilunDisplayZone(source.kind) && target.kind === 5 && target.seatId === int(data.SrcSeatID);
@@ -645,9 +671,15 @@ function move(state, data, seq) {
     legacyAfterMove(state, data, seq, legacy.suppressReveal ? [] : supplied, legacyHelpers);
     return;
   }
-  if (Number(data.ToZone) === 9 && source.kind === 2 && !zhenhuanReturn) {
+  const fullShuffle = Number(data.ToZone) === 9 ||
+    (target.kind === 1 && moveType === 255 && !skill && count === source.count);
+  if (fullShuffle && source.kind === 2 && !zhenhuanReturn && !zongxuanReturn) {
+    if (count !== source.count) state.seenHistoryComplete = false;
     for (const item of Object.values(state.cards)) {
-      if (item.locations.includes(from)) item.locations = [...new Set(item.locations.map(key => key === from ? to : key))];
+      if (!item.locations.includes(from)) continue;
+      if (item.locations.length !== 1) state.seenHistoryComplete = false;
+      item.reshuffled = true;
+      item.locations = [...new Set(item.locations.map(key => key === from ? to : key))];
     }
     target.count += count;
     source.count = 0; source.order = [];
@@ -659,7 +691,10 @@ function move(state, data, seq) {
     return;
   }
   const previousCount = source.count;
-  const wholeZone = previousCount === count && (source.kind !== 5 || (source.countExact ?? state.historyComplete));
+  // ZONE_INVALID and ZONE_END are endpoints, not finite piles. Cards previously
+  // removed there say nothing about the identity of a newly created card.
+  const outside = source.kind === 0 || source.kind === 12;
+  const wholeZone = !outside && previousCount === count && (source.kind !== 5 || (source.countExact ?? state.historyComplete));
   const actor = int(data.SrcSeatID);
   const yichengTopReturn = yichengReturn && destination === POSITION.top;
   const returnOrder = yichengTopReturn ? yichengReturnOrder(state, source, actor, count, supplied) :
@@ -676,14 +711,19 @@ function move(state, data, seq) {
     const merged = [...new Set([...confirmed, ...supplied])];
     if (merged.length <= count) discardIds = merged;
   }
-  const ids = legacy.hiddenCreation ? [] : returnOrder.length ? returnOrder : discardIds.length === count ? discardIds :
-    legacy.ids?.length === count ? legacy.ids : inferIds(state, data, source, count, position, wholeZone, conservative || unorderedReturn || siqiPublicDiscard);
+  const hiddenGain = target.kind === 5 && supplied.length !== count;
+  let ids = returnOrder.length ? returnOrder : discardIds.length === count ? discardIds : [];
+  if (!ids.length && !outside && !legacy.hiddenCreation) {
+    ids = legacy.ids?.length === count ? legacy.ids :
+      inferIds(state, data, source, count, position, wholeZone, conservative || unorderedReturn || siqiPublicDiscard);
+    if (hiddenGain && ids.some(id => CAILIAN.has(id))) ids = [];
+  }
   if (siqiPublicDiscard && ids.length !== count) note(state, 'partial-card-ids', '思泣弃牌仅记录已确认的牌号', seq);
   // Even a partially known prefix establishes where its known cards went.
   // Keep moves.ids empty unless the entire transfer was identified.
   const lifted = !ids.length && showFromPile && position === POSITION[side] ? source[side].slice(0, count).filter(id => id > 0) : [];
   const known = ids.length === count ? ids : siqiPublicDiscard ? discardIds : lifted;
-  if (previousCount < count && source.kind !== 0 && source.kind !== 12) {
+  if (previousCount < count && !outside) {
     if (source.kind === 5) source.countExact = false;
     state.historyComplete = false;
     state.deckRemaining = null;
@@ -698,10 +738,12 @@ function move(state, data, seq) {
   if (ids.length !== count) {
     const remainingEdges = source.kind === 1 ? new Set([...source.top, ...source.bottom]) : null;
     for (const id of known) locate(state, id, to, seq, null, supplied.includes(id));
-    for (const item of Object.values(state.cards)) {
+    const candidates = outside ? [] : Object.values(state.cards);
+    for (const item of candidates) {
       if (remainingEdges?.has(item.id) || !item.locations.includes(from)) continue;
       const locations = wholeZone ? item.locations.filter(key => key !== from) : item.locations;
-      item.locations = [...new Set([...locations, to])];
+      if (hiddenGain && CAILIAN.has(item.id)) item.locations = locations.length ? locations : ['?'];
+      else item.locations = [...new Set([...locations, to])];
       item.lastSeq = seq;
     }
   } else {
@@ -773,6 +815,7 @@ function move(state, data, seq) {
   if (source.kind === 5 && wholeZone) reveal(state, [], from, seq, 0, true);
   if (source.kind === 2 || target.kind === 2) delete state.pending.zongxuan;
   legacyAfterMove(state, data, seq, ids, legacyHelpers);
+  rememberSources(state, data, source, target, supplied, ids, count, moveType, skill, actor);
   if (source.kind === 2) state.discardTurn = zhenhuanReturn && wholeZone ? [] : state.discardTurn.filter(id => !ids.includes(id));
   if (target.kind === 2) state.discardTurn = [...state.discardTurn.filter(id => !known.includes(id)), ...known];
   if (Number(data.MoveType) === 2 && [5, 6].includes(source.kind)) recent(state, source.seatId, ids, false);
@@ -1036,6 +1079,7 @@ export function reduce(previous, event) {
       if (data.userID) state.pending.account = String(data.userID);
       break;
   }
+  pruneSources(state, previous, event.type, data);
   return state;
 }
 
@@ -1181,7 +1225,7 @@ export function deckComposition(state, groupBy = 'name', getMeta = id => ({ name
     }
   }
   const rows = [...groups.values()].map(row => {
-    const seenIds = row.ids.filter(id => wasSeen(state, id));
+    const seenIds = row.ids.filter(id => seenInCycle(state, id));
     return { ...row, seenIds, total: row.ids.length, seen: seenIds.length, unseen: row.ids.length - seenIds.length };
   });
   const slashRank = key => {
@@ -1194,7 +1238,7 @@ export function deckComposition(state, groupBy = 'name', getMeta = id => ({ name
       (a.cardGroup === 'basic' ? slashRank(a.key) - slashRank(b.key) : 0) ||
       b.total - a.total || a.key.localeCompare(b.key, 'zh-CN');
   });
-  const seen = initial.filter(id => wasSeen(state, id)).length;
+  const seen = initial.filter(id => seenInCycle(state, id)).length;
   return { available: initial.length > 0, total: initial.length, seen, unseen: initial.length - seen,
     complete: state.historyComplete && state.seenHistoryComplete === true, rows };
 }

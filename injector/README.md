@@ -27,7 +27,7 @@
 
 ## 下载线路
 
-注入器和新生成的安卓客户端会自动尝试 GitHub API、GitHub Raw、四条 jsDelivr 线路、ghfast.top、gh-proxy.com 和 ghproxy.net。脚本、签名和清单可以分别走不同线路，慢连接或校验失败会触发换线。支持分段的大文件从 512 KiB 起可尝试四段并行，分段不完整会改用整份文件。
+注入器和新生成的安卓客户端会自动尝试 GitHub API、GitHub Raw、四条 jsDelivr 线路、ghfast.top、gh-proxy.com、gh.monlor.com 和 ghproxy.net。脚本、签名和清单可以分别走不同线路，慢连接或校验失败会触发换线。支持分段的大文件从 512 KiB 起可尝试四段并行，分段不完整会改用整份文件。
 
 检测到代理或 VPN 后，公开下载仍可使用加速节点，也会尝试对单次请求跳过应用层代理。不会修改系统设置，直连仍受系统路由和 VPN 约束。官服游戏原包只向游戏官网请求，失败后可尝试直连原址。
 

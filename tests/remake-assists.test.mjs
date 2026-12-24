@@ -56,20 +56,30 @@ test('裴秀在无网页环境识别 Seat，锦囊目标变化时同步走法和
   assert.equal(self.UnSelectReason, undefined);
 });
 
-for (const checks of [true, false]) test('许劭手动连线与确认、换盘、关闭清理 ' + (checks ? '原生检查' : '直接松手'), t => {
+function xushaoFixture(t, checks = true) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   t.mock.method(Math, 'random', () => 0);
   const scope = new ResourceScope(), previews = new Set(), sent = [];
   class Sprite {
+    children = [];
+    size() {}
+    pos() {}
+    addChild(child) { this.children.push(child); child.parent = this; }
     graphics = {
+      drawRect() {},
       clear: () => { this.paths = []; },
       drawLine: (x, y, u, v, color, width) => { if (width === 2) this.paths.push([x, y, u, v]); },
       drawCircle() {}, drawPoly() {},
     };
     destroy() { previews.delete(this); this.destroyed = true; }
   }
+  class Button extends Sprite {
+    InitSkin() {}
+    on(event, owner, fn) { if (event === 'click') this.click = fn; }
+  }
   const seat = { IsSelf: true }, scene = { SelfSeatUi: { Seat: seat } };
   const board = {
+    confirm_btn: new Button(), addChild(node) { node.parent = this; this.panel = node; },
     seat, row: 6, Skill: { ID: 3911 }, parent: {}, matchedIds: [], selectIds: [],
     WordsStr: Array(36).fill(''), gridSkillIdArr: Array(36).fill(0),
     items: Array.from({ length: 36 }, (_, i) => ({ x: i % 6 * 50, y: Math.floor(i / 6) * 50, width: 40, height: 40 })),
@@ -83,9 +93,14 @@ for (const checks of [true, false]) test('许劭手动连线与确认、换盘�
     cells.forEach((id, i) => { board.WordsStr[id] = title[i]; board.gridSkillIdArr[id] = spell; });
   }
   const stage = { getChildByName: name => name === 'PingJianWindow' ? board : null };
-  const runtime = { window: { Laya: { stage, Sprite }, setTimeout, clearTimeout }, patch: scope.patch.bind(scope) };
+  const runtime = { window: { Laya: { stage, Sprite, Text: Sprite }, setTimeout, clearTimeout }, patch: scope.patch.bind(scope) };
   const scanner = createXushaoAssist(runtime, () => scene, error => { throw error; });
   t.after(() => { scanner.clear(); scope.dispose(); });
+  return { board, scanner, sent, scene, scope, previews };
+}
+
+for (const checks of [true, false]) test('许劭手动连线与确认、换盘、关闭清理 ' + (checks ? '原生检查' : '直接松手'), t => {
+  const { board, scanner, sent, scene, scope, previews } = xushaoFixture(t, checks);
   scanner.onWindow('PingJianWindow');
   const [first] = previews;
   assert.equal(first.mouseEnabled, false);
@@ -114,6 +129,91 @@ for (const checks of [true, false]) test('许劭手动连线与确认、换盘�
   assert.equal(scope.cleanups.length, 0);
 });
 
+for (const checks of [true, false]) test('许劭短拖松手清空后不等待无效回执 ' + checks, t => {
+  const { board, scanner, sent, scene } = xushaoFixture(t, checks);
+  scanner.update(scene);
+  board.onItemDragStart(0);
+  board.onItemMouseIn(1);
+  board.onItemDragEnd(1);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(sent, [[0,1], [0,1,2,3]]);
+});
+
+function crossing(board, modern = true) {
+  board.matchedIds = [0, 5];
+  board.countdownTimer = { countTween: {}, RemainValue: 5 };
+  board.args = [null, { params: [2, 12, 15, 274, 0, 15, 33, 1156, 0, 0] }];
+  for (const [cells, word, id] of [[[12,13,14,15], '金璧之才', 265], [[15,21,27,33], '才惠双绝', 3845]]) {
+    cells.forEach((cell, i) => { board.WordsStr[cell] = word[i]; board.gridSkillIdArr[cell] = id; });
+  }
+  if (modern) {
+    board.gridSkillIdsArr = board.gridSkillIdArr.map(id => [id]);
+    board.gridSkillIdsArr[15].push(265);
+    delete board.gridSkillIdArr;
+  }
+}
+
+for (const modern of [true, false]) test('许劭共字点选只提交一次并保留原始编号 ' + (modern ? '新版' : '旧版'), t => {
+  const { board, scanner, sent, scene, previews } = xushaoFixture(t);
+  crossing(board, modern);
+  const ids = board.gridSkillIdArr;
+  let checked;
+  board.checkSelectIds = function () {
+    checked = this.gridSkillIdsArr?.[15] ?? this.gridSkillIdArr[15];
+    this.selectIds = [];
+  };
+  scanner.update(scene);
+  assert.equal([...previews][0].paths.length, 2);
+  t.mock.timers.tick(4000);
+  assert.deepEqual(sent, []);
+  const panel = board.panel;
+  const pick = panel.children.find(node => node.label === '金璧之才 · 默识');
+  pick.click();
+  pick.click();
+  assert.equal(panel.destroyed, true);
+  assert.deepEqual(sent, [[12,13,14,15]]);
+  assert.deepEqual(checked, modern ? [3845,265] : 265);
+  assert.equal(board.gridSkillIdArr, ids);
+  if (!modern) assert.equal(ids[15], 3845);
+});
+
+test('许劭新版只认列表，缺格补齐后恢复，倒计时结束取消延迟', t => {
+  const { board, scanner, sent, scene, previews } = xushaoFixture(t);
+  board.matchedIds = [5];
+  const groups = board.gridSkillIdsArr = board.gridSkillIdArr.map(id => [id]);
+  for (const value of [null, [], [999]]) {
+    groups[0] = value;
+    scanner.update(scene);
+    t.mock.timers.tick(3000);
+    assert.deepEqual(sent, []);
+  }
+  groups[0] = [999,699];
+  scanner.update(scene);
+  board.countDownEnd = true;
+  t.mock.timers.tick(1100);
+  assert.equal(previews.size, 0);
+  assert.deepEqual(sent, []);
+  board.countDownEnd = false;
+  scanner.update(scene);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(sent, [[0,1,2,3]]);
+});
+
+test('许劭共字等待备用时间，手选不抢线，最后一秒只连一次', t => {
+  const { board, scanner, sent, scene } = xushaoFixture(t);
+  crossing(board);
+  Object.assign(board.countdownTimer, { RemainValue: .6, reserveTime: 3, reserveTimeBar: { visible: true } });
+  scanner.update(scene);
+  board.countdownTimer.onReserveTime = true;
+  board.isDraging = true;
+  scanner.update(scene);
+  assert.deepEqual(sent, []);
+  board.isDraging = false;
+  scanner.update(scene);
+  scanner.update(scene);
+  assert.deepEqual(sent, [[12,13,14,15]]);
+});
+
 test('明牌档位可保存，只接受指定数值，旧设置保留', () => {
   let data = JSON.stringify({ peixiuAssist: false, revealColumns: 42, revealOpacity: '60' });
   const window = { localStorage: { getItem: () => data, setItem: (_, value) => { data = value; } } };
@@ -132,7 +232,7 @@ test('明牌档位可保存，只接受指定数值，旧设置保留', () => {
 
 test('拖动中不重排手牌，松手后补做一次锁定排序', () => {
   const window = { clearTimeout, Laya: { Event: {} }, localStorage: { getItem: () => '{"mode":"number","locked":true}' } };
-  const sort = createHandSort({ window, enabled: () => true, on: () => () => {} });
+  const sort = createHandSort({ window, scope: new ResourceScope(), enabled: () => true, on: () => () => {} });
   let calls = 0;
   const container = { dragCardUi: {}, seat: { SortHandCardsCompare: () => 0 },
     cardUis: [3,2,1].map(id => ({ Card: { CardId: id, CardNumber: id } })),
@@ -147,4 +247,17 @@ test('拖动中不重排手牌，松手后补做一次锁定排序', () => {
   sort.update(scene); sort.update(scene);
   assert.equal(calls, 1);
   sort.dispose();
+});
+
+test('许劭原生字盘暂未接受起手时不会卡在等待回执', t => {
+  const { board, scanner, sent, scene } = xushaoFixture(t);
+  const start = board.onItemDragStart;
+  board.onItemDragStart = () => {};
+  scanner.update(scene);
+  t.mock.timers.tick(1500);
+  assert.deepEqual(sent, []);
+  board.onItemDragStart = start;
+  scanner.update(scene);
+  t.mock.timers.tick(1500);
+  assert.deepEqual(sent, [[0,1,2,3]]);
 });

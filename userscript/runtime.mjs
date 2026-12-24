@@ -3,7 +3,7 @@ import { createGameAdapter } from '@toolbox/src/core/game.js';
 import { REVEAL_COLUMN_LEVELS, REVEAL_OPACITY_LEVELS } from '@toolbox/src/shared/card-reveals.js';
 
 export const controls = [
-  ['牌局', [['knownHands', '明牌'], ['deckHistory', '牌堆与弃牌'], ['skillCounts', '技能次数'], ['handSort', '整牌'], ['pokerRecorder', '三国斗地主记牌'], ['peixiuAssist', '裴秀辅助'],
+  ['牌局', [['knownHands', '明牌'], ['cardSources', '手牌来源'], ['handGroups', '理牌分组'], ['deckHistory', '牌堆与弃牌'], ['skillCounts', '技能次数'], ['handSort', '整牌'], ['pokerRecorder', '三国斗地主记牌'], ['peixiuAssist', '裴秀辅助'],
     ['zhuohunAssist', '魔张飞辅助'], ['quanyuAssist', '魔孙权辅助'], ['xushaoAssist', '许劭辅助'], ['jiyuAssist', '济宇辅助']]],
   ['大厅', [['blockSplash', '屏蔽开屏广告'], ['blockBanners', '屏蔽首页横幅'], ['blockEdict', '屏蔽全服诏令'], ['blockBroadcast', '屏蔽出货弹幕'], ['blockBadges', '屏蔽红点'], ['autoClaim', '自动领取']]],
   ['山河图', [['shanheGeneral', '预判换将卡'], ['shanheNodes', '节点信息']]],
@@ -94,7 +94,8 @@ export function createRuntime(window, settings) {
     get classes() { return window.Laya?.ClassUtils?._classMap ?? {}; },
     get game() { return window.GameContext; },
     get dispatcher() { return window.GameEventDispatcher?.I?.(); },
-    fallbackServerProxy: () => (classic ??= createGameAdapter(window, scope, null, { watchScene: false })).getServerProxy(),
+    get adapter() { return classic ??= createGameAdapter(window, scope, null, { watchScene: false }); },
+    fallbackServerProxy: () => runtime.adapter.getServerProxy(),
     scene: () => currentScene(window),
     enabled: settings.enabled,
     setting: settings.get,

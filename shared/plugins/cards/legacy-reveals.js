@@ -118,7 +118,7 @@ export function legacyReveal(state, data, seq, api) {
         Array.isArray(params) && params.length >= 4 && (params.length - 1) % 3 === 0 &&
         params.length <= 13 && Number.isInteger(params[0])) {
       const values = params.filter((_, index) => index % 3 === 1);
-      if (target === 255) return pile(values);
+      if (target === 255) return pile(values, 'top');
       return hand(values, target);
     }
     // XiongZhi/QuanBian explicitly reveal pile candidates but do not establish

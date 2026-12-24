@@ -69,10 +69,10 @@ internal static class ProgramUpdateTest
         urls.Clear();
         Assert(ProgramUpdate.Check(true, (url, accept, timeout, bypass, stop) => {
             urls.Add(url);
-            if (url.StartsWith("https://ghproxy.net/") && url.EndsWith("/injector-update.signed.json")) return asset;
+            if (url.StartsWith("https://gh.monlor.com/") && url.EndsWith("/injector-update.signed.json")) return asset;
             throw new IOException();
         }) == asset);
-        Assert(urls.Count == 6);
+        Assert(urls.Count == 7);
         Reject(() => ProgramUpdate.ParseSigned("{}", Installed));
         Reject(() => ProgramUpdate.ParseSigned("{\"payload\":\"{}\",\"signature\":\"x\"}", Installed));
         if (args.Length > 0)
@@ -178,7 +178,7 @@ internal static class ProgramUpdateTest
                 else if (!single || url != Url) throw new IOException();
                 else Serve(url, first, last, output, stop);
             });
-            Assert(urls.Distinct().SequenceEqual(new[] { "https://ghfast.top/" + Url, "https://gh-proxy.com/" + Url, "https://ghproxy.net/" + Url, Url }
+            Assert(urls.Distinct().SequenceEqual(new[] { "https://ghfast.top/" + Url, "https://gh-proxy.com/" + Url, "https://gh.monlor.com/" + Url, "https://ghproxy.net/" + Url, Url }
                 .SelectMany(url => new[] { url + "#part", url + "#whole" })));
             Assert(File.ReadAllBytes(path).SequenceEqual(Data));
 
@@ -193,6 +193,7 @@ internal static class ProgramUpdateTest
             Assert(urls.Distinct().SequenceEqual(new[] { Api + "releases/tags/v1.2.3#proxy", Api + "releases/tags/v1.2.3",
                 "https://ghfast.top/" + Url + "#proxy", "https://ghfast.top/" + Url,
                 "https://gh-proxy.com/" + Url + "#proxy", "https://gh-proxy.com/" + Url,
+                "https://gh.monlor.com/" + Url + "#proxy", "https://gh.monlor.com/" + Url,
                 "https://ghproxy.net/" + Url + "#proxy", "https://ghproxy.net/" + Url, Url + "#proxy" }));
             using (var cancelled = new ManualResetEventSlim())
             {

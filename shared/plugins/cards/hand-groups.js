@@ -11,11 +11,22 @@ export function createHandGrouping(ctx) {
   function draw() {
     if (!root || !lastLayout) return;
     const { layout, start, y, cardWidth } = lastLayout;
-    root.visible = mode === 'type' && layout.overlapping;
+    root.visible = mode === 'type' && layout.overlapping &&
+      [start, y, cardWidth, layout.width, start + layout.width].every(Number.isFinite) &&
+      layout.positions.every(Number.isFinite);
     root.graphics.clear();
     let used = 0;
     const laneEnds = [];
-    const controls = container.getChildByName?.('sgs-toolbox-hand-sort');
+    const MAX_LANES = 32;
+    const controls = root.visible ? container.getChildByName?.('sgs-toolbox-hand-sort') : null;
+    let controlBounds;
+    if (controls?.visible) {
+      const { x, y, width, height } = controls;
+      const right = x + width, top = y - 2, bottom = y + height + 2;
+      if ([x, y, width, height, right, top, bottom].every(Number.isFinite) && width >= 0 && height >= 0) {
+        controlBounds = { left: x, right, top, bottom };
+      }
+    }
     if (root.visible) for (let i = 0; i < layout.keys.length; i++) {
       if (i && layout.keys[i] === layout.keys[i - 1]) continue;
       let end = i + 1;
@@ -24,17 +35,20 @@ export function createHandGrouping(ctx) {
       const right = start + (end < layout.keys.length ? layout.positions[end] : layout.positions.at(-1) + cardWidth);
       const title = HAND_GROUP_NAMES[layout.keys[i]], width = title.length * 11 + 8;
       const x = Math.max(start, Math.min(left + 2, start + layout.width - width));
+      const labelRight = x + width;
+      const dividerWidth = Math.max(1, right - left - 3);
+      if (![left, right, x, labelRight, dividerWidth].every(Number.isFinite)) continue;
       let lane = 0;
       // Keep complete group names readable near the draggable sort bar.
       // Selection must not lift the group row into the game's action buttons.
-      while (true) {
+      for (; lane < MAX_LANES; lane++) {
         const top = y - 19 - lane * 17;
-        const touchesControls = controls?.visible && x < controls.x + controls.width && x + width > controls.x &&
-          top < controls.y + controls.height + 2 && top + 16 > controls.y - 2;
+        const touchesControls = controlBounds && x < controlBounds.right && labelRight > controlBounds.left &&
+          top < controlBounds.bottom && top + 16 > controlBounds.top;
         if ((laneEnds[lane] ?? -Infinity) + 3 <= x && !touchesControls) break;
-        lane++;
       }
-      laneEnds[lane] = x + width;
+      if (lane === MAX_LANES) continue;
+      laneEnds[lane] = labelRight;
       let label = labels[used++];
       if (!label) {
         label = new (ctx.window.Laya ?? ctx.window.laya).Text();
@@ -45,7 +59,7 @@ export function createHandGrouping(ctx) {
       label.visible = true; label.text = title; label.width = width;
       label.color = theme.palette.accent; label.bgColor = theme.palette.bg;
       label.pos(x, y - 19 - lane * 17);
-      root.graphics.drawRect(left + 1, y - 2, Math.max(1, right - left - 3), 1, theme.palette.border);
+      root.graphics.drawRect(left + 1, y - 2, dividerWidth, 1, theme.palette.border);
     }
     for (let i = used; i < labels.length; i++) labels[i].visible = false;
   }
@@ -53,17 +67,22 @@ export function createHandGrouping(ctx) {
     if (ctx.settings.get('handGroupSpacing', true) === false || !mode || !container || container.destroyed || container.dragIng || container.switchIng) { hide(); return; }
     const cards = container.cardUis, rect = container.HandCardRect ?? container.handCardRect;
     const cardWidth = Number((container.CardUiSize ?? container.cardUiSize)?.width);
+    const y = container.NORMAL_Y;
     // Virtual cards use a separate native stack. Keep that interaction intact.
     if (!cards?.length || container.virtualCardUis?.length || container.virtualGeneralUis?.length ||
-        !rect || !Number.isFinite(rect.width) || !(cardWidth > 0) || !cards.every(ui => Number.isFinite(ui.EndX))) { hide(); return; }
+        !rect || ![rect.x, rect.width, y, cardWidth].every(Number.isFinite) ||
+        !(cardWidth > 0) || !cards.every(ui => Number.isFinite(ui.EndX))) { hide(); return; }
     const start = cards[0].EndX;
     let right = rect.x + rect.width;
     const additional = container.additionalCardUis;
     if (additional?.length && Number.isFinite(additional[0].EndX)) right = Math.min(right, additional[0].EndX);
-    const layout = groupedHandLayout(cards, mode, right - start, cardWidth, container.MAX_HGAP ?? 2);
-    if (!layout || layout.width > right - start + 0.5) { hide(); return; }
+    const availableWidth = right - start;
+    if (!Number.isFinite(availableWidth)) { hide(); return; }
+    const layout = groupedHandLayout(cards, mode, availableWidth, cardWidth, container.MAX_HGAP ?? 2);
+    if (!layout || !Number.isFinite(layout.width) || layout.width > availableWidth + 0.5 ||
+        !layout.positions.every(position => Number.isFinite(position) && Number.isFinite(start + position))) { hide(); return; }
     cards.forEach((ui, i) => { ui.EndX = start + layout.positions[i]; });
-    lastLayout = { layout, start, cardWidth, y: container.NORMAL_Y };
+    lastLayout = { layout, start, cardWidth, y };
     draw();
   }
   function detach() {

@@ -5,6 +5,8 @@ import { isNativePokerTable } from '@toolbox/src/shared/poker-table-mode.js';
 import { projectCardMessage } from './cards/packets.mjs';
 import { createCardPresentation } from './cards/presentation.mjs';
 import { exceedsPublicHand, reconcilePublicHands } from './cards/public-hands.mjs';
+import { createSourceTags } from '@toolbox/src/plugins/cards/source-tags.js';
+import { createSourceReader } from '@toolbox/src/plugins/cards/source-description.js';
 import { createHandSort } from './cards/sort.mjs';
 
 const NATIVE_MESSAGES = ['GsCStartGameRep', ...CARD_JOURNAL_EVENTS.filter(type => !type.startsWith('toolbox:') && type !== 'ClientLoginRep')];
@@ -59,7 +61,18 @@ export function installCards(runtime) {
     }
     return definitions.get(id) ?? metadata(null, id);
   };
-  const presentation = createCardPresentation(runtime, getMeta, () => state, readCount);
+  const sourceContext = {
+    window, game: {
+      getSeatUIs: () => scene?.seatContainer?.seatUIs,
+      getClass: name => runtime.classes[name],
+      getConfigData: name => runtime.adapter.getConfigData(name),
+    },
+    settings: { get: key => runtime.enabled(key === 'reveals' ? 'knownHands' : 'cardSources') },
+    ui: {},
+  };
+  const source = createSourceReader(sourceContext, { 顺手牵羊: '顺手', 过河拆桥: '过拆' });
+  const tags = createSourceTags(sourceContext, null, source);
+  const presentation = createCardPresentation(runtime, getMeta, () => state, readCount, source);
   const handSort = createHandSort(runtime);
   const skillCounts = createSkillCounts({ window, game: { getScene: () => scene }, ui: {
     nativeTheme: { palette: { accent: '#ffe197', muted: '#ded4bc', bg: '#312315' }, watch: () => () => {} },
@@ -169,6 +182,8 @@ export function installCards(runtime) {
     const active = scene && state.active && !settled ? scene : null;
     presentation.update(active);
     handSort.update(active);
+    if (active) tags.update(active.SelfSeatUi, state);
+    else tags.clear();
     skillCounts.update(active?.SelfSeatUi, state, Boolean(active && runtime.enabled('skillCounts')));
   }
 
@@ -188,6 +203,7 @@ export function installCards(runtime) {
     subscriptions.splice(0).forEach(off => off());
     offReplay?.();
     presentation.reset();
+    tags.dispose();
     handSort.dispose();
     skillCounts.dispose();
   });

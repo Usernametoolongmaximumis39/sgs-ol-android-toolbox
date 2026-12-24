@@ -1,4 +1,5 @@
 import { ResourceScope } from '@toolbox/src/core/resources.js';
+import { createHandGrouping, setHandGroupingMode } from '@toolbox/src/plugins/cards/hand-groups.js';
 import { compareHandTypes } from '@toolbox/src/plugins/cards/hand-order.js';
 import { SORT_INHIBITOR_SKILL } from '@toolbox/src/plugins/cards/native.js';
 
@@ -57,6 +58,10 @@ export function sortRemakeHand(container, mode) {
 export function createHandSort(runtime) {
   const { window } = runtime, laya = window.Laya, stage = laya.stage;
   const preferences = readPreferences(window);
+  const groups = createHandGrouping({
+    window, scope: runtime.scope, settings: { get: () => runtime.enabled('handGroups') },
+    ui: { nativeTheme: { palette: { accent: '#ffe197', bg: '#312315', border: '#bea36b' }, watch: () => () => {} } },
+  });
   let binding = null;
 
   function save() {
@@ -64,6 +69,7 @@ export function createHandSort(runtime) {
   }
 
   function detach() {
+    groups.detach();
     binding?.dispose();
     binding = null;
   }
@@ -71,7 +77,7 @@ export function createHandSort(runtime) {
   function attach(self, container, button) {
     const events = [], nativeHandler = self.sortCardHandler;
     let press, suppressClick = false, previousCards, restoreLabel;
-    let applied = preferences.locked;
+    let applied = preferences.locked, grouped = false;
     if (!applied) preferences.mode = 'type';
     const on = (target, event, listener) => events.push(runtime.on(target, event, listener));
     const canSort = () => !container.dragCardUi && !container.dragIng &&
@@ -81,7 +87,10 @@ export function createHandSort(runtime) {
     const cardsKey = () => container.cardUis?.map(ui => ui?.Card?.CardId).join(',');
     function sort(automatic = false) {
       if (!canSort() || automatic && self.seat?.HasSkill?.(SORT_INHIBITOR_SKILL)) return;
-      if (sortRemakeHand(container, preferences.mode)) previousCards = cardsKey();
+      if (sortRemakeHand(container, preferences.mode)) {
+        setHandGroupingMode(container, preferences.mode);
+        previousCards = cardsKey();
+      }
     }
     function updateLabel() {
       if (!('label' in button) || !(button.width > 0 && button.height > 0)) return;
@@ -145,6 +154,12 @@ export function createHandSort(runtime) {
       prompt(`按${MODES[preferences.mode]}理牌${preferences.locked ? '（已锁定）' : ''}`);
     });
     return { button, container, sync() {
+      const enabled = runtime.enabled('handGroups');
+      if (enabled !== grouped) {
+        grouped = enabled;
+        groups.update(enabled ? container : null);
+        if (enabled && applied) setHandGroupingMode(container, preferences.mode);
+      }
       if (applied && !restoreLabel) updateLabel();
       if (preferences.locked && cardsKey() !== previousCards) sort(true);
     }, dispose() {

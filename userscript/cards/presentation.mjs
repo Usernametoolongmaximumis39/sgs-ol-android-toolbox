@@ -1,4 +1,4 @@
-import { indexHandCards, observedHandCandidates, sortCards, yichengDisplayCards, zoneKey } from '@toolbox/src/plugins/cards/model.js';
+import { deckComposition, indexHandCards, observedHandCandidates, sortCards, yichengDisplayCards, zoneKey } from '@toolbox/src/plugins/cards/model.js';
 import { nativeSeat, nativeSeatId } from '@toolbox/src/core/seat.js';
 import { publicHandCount } from './public-hands.mjs';
 import { CARD_SUITS } from '@toolbox/src/shared/card-miniatures.js';
@@ -9,6 +9,7 @@ const REVEAL_FULL_CARDS = 5;
 const REVEAL_PARTIAL_CARD = 0.75;
 const REVEAL_GAP = 2;
 const REVEAL_HEIGHT = 30;
+const SOURCE_ROW = 14;
 const RANKS = ['', 'A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
 const RECORD_WIDTH = 40;
 const RECORD_HEIGHT = 58;
@@ -20,7 +21,7 @@ const SHORT_NAMES = {
 };
 const ORDER_NAMES = { time: '先后', suit: '花色', type: '类别', number: '点数' };
 const ORDERS = Object.keys(ORDER_NAMES);
-const LISTS = [['yicheng', '易城展示', '待结算'], ['top', '牌堆顶', '最顶在左'],
+const LISTS = [['stats', '本轮未见', '未见 / 总数'], ['yicheng', '易城展示', '待结算'], ['top', '牌堆顶', '最顶在左'],
   ['bottom', '牌堆底', '最底在右'], ['discard', '本回合弃牌', '新的在右']];
 const ROW_HEIGHT = 83;
 const UNKNOWN_PILE_CARD = { name: '未知', uncertain: true };
@@ -187,13 +188,22 @@ function createRevealScroll(runtime) {
     const offset = box.step ? box.offset * step / box.step : box.offset;
     box.step = step;
     box.maxOffset = Math.max(0, contentWidth - viewport);
-    box.root.size(viewport, REVEAL_HEIGHT);
+    const height = REVEAL_HEIGHT + (items.some(card => card.source) ? SOURCE_ROW : 0);
+    box.root.size(viewport, height);
     box.root.mouseEnabled = box.maxOffset > 0;
-    box.clip.scrollRect = new laya.Rectangle(0, 0, viewport, REVEAL_HEIGHT);
-    box.content.size(contentWidth, REVEAL_HEIGHT);
+    box.clip.scrollRect = new laya.Rectangle(0, 0, viewport, height);
+    box.content.size(contentWidth, height);
     box.content.destroyChildren();
     box.content.graphics.clear();
-    for (const [index, card] of items.entries()) paintCard(laya, box.content, card, index * step, 0, chip, REVEAL_HEIGHT, true);
+    for (const [index, card] of items.entries()) {
+      paintCard(laya, box.content, card, index * step, 0, chip, REVEAL_HEIGHT, true);
+      if (card.source) {
+        const text = Array.from(card.source);
+        const fit = Math.floor(chip / 9);
+        label(laya, box.content, text.length <= fit ? card.source : text.slice(0, Math.max(0, fit - 1)).join('') + '…',
+          index * step, REVEAL_HEIGHT, chip, SOURCE_ROW, { align: 'center', fontSize: 9, color: '#ffe197', bgColor: '#312315' });
+      }
+    }
     if (!box.maxOffset) stop(box);
     scroll(box, offset);
   }
@@ -201,7 +211,7 @@ function createRevealScroll(runtime) {
   return { create, paint };
 }
 
-function revealLayout(runtime, scene, state, getMeta, owner, boxes, scroller) {
+function revealLayout(runtime, scene, state, getMeta, owner, boxes, scroller, source) {
   const laya = runtime.window.Laya, stage = laya.stage;
   const visible = new Set(), hands = indexHandCards(state);
   const columns = runtime.setting?.('revealColumns') ?? REVEAL_FULL_CARDS;
@@ -230,10 +240,10 @@ function revealLayout(runtime, scene, state, getMeta, owner, boxes, scroller) {
     // Work in scene coordinates so stage scaling and rotation apply to both.
     let y = p.y;
     if (handBox && p.x < handBox.right && p.x + width > handBox.left &&
-        y < handBox.bottom && y + REVEAL_HEIGHT > handBox.top) {
+        y < handBox.bottom && y + REVEAL_HEIGHT + SOURCE_ROW > handBox.top) {
       const above = owner.globalToLocal(anchor.localToGlobal(new laya.Point(left, clip?.y ?? 0)));
-      y = above.y - REVEAL_HEIGHT - 4;
-      if (!Number.isFinite(y) || y < 0 || y + REVEAL_HEIGHT > handBox.top) continue;
+      y = above.y - REVEAL_HEIGHT - SOURCE_ROW - 4;
+      if (!Number.isFinite(y) || y < 0 || y + REVEAL_HEIGHT + SOURCE_ROW > handBox.top) continue;
     }
     let box = boxes.get(id);
     visible.add(id);
@@ -242,16 +252,16 @@ function revealLayout(runtime, scene, state, getMeta, owner, boxes, scroller) {
       boxes.set(id, box);
     }
     const items = [...known.map(card => [card, false]), ...possible.map(card => [card, true])]
-      .map(([card, uncertain]) => ({ ...getMeta(card), uncertain }));
+      .map(([card, uncertain]) => ({ ...getMeta(card), uncertain, source: source?.(state, card, uncertain)?.brief }));
     box.root.pos(p.x, y);
     scroller.paint(box, items, width, columns);
   }
   for (const [id, box] of boxes) if (!visible.has(id)) { box.destroy(); boxes.delete(id); }
 }
 
-export function createCardPresentation(runtime, getMeta, getState, readCount) {
+export function createCardPresentation(runtime, getMeta, getState, readCount, source) {
   const laya = runtime.window.Laya, stage = laya.stage;
-  let scene, entry, entryOwner, releaseEntry, revealOwner, modal, releaseOutside, order = 'time';
+  let scene, entry, entryOwner, releaseEntry, revealOwner, modal, releaseOutside, order = 'time', groupBy = 'name';
   const boxes = new Map(), revealScroll = createRevealScroll(runtime);
 
   function clearReveal() {
@@ -263,6 +273,7 @@ export function createCardPresentation(runtime, getMeta, getState, readCount) {
 
   function close() {
     if (!modal) return;
+    modal.releaseGroup?.();
     const { root, releaseButton } = modal;
     modal = null;
     releaseOutside?.();
@@ -291,7 +302,8 @@ export function createCardPresentation(runtime, getMeta, getState, readCount) {
   function paintDeck() {
     if (!modal) return;
     const current = getState(), pile = current.zones[zoneKey(1)], count = readCount(scene?.gameRoundInfo) ?? current.deckRemaining;
-    const data = { yicheng: yichengDisplayCards(current), top: pile?.top ?? [], bottom: pile?.bottom ?? [], discard: current.discardTurn };
+    const stats = deckComposition(current, groupBy, getMeta);
+    const data = { stats: stats.rows, yicheng: yichengDisplayCards(current), top: pile?.top ?? [], bottom: pile?.bottom ?? [], discard: current.discardTurn };
     // Cards in the exchange window have left the draw pile. Keep the two rows separate until the return move.
     const showExchange = data.yicheng.length > 0;
     if (modal.showExchange !== showExchange) {
@@ -311,6 +323,27 @@ export function createCardPresentation(runtime, getMeta, getState, readCount) {
     const title = count == null ? '牌堆记录' : `牌堆记录 · 剩余 ${count} 张`;
     if (modal.title !== title) { modal.title = title; modal.root.Title = title; }
     for (const row of modal.rows) {
+      if (row.kind === 'stats') {
+        const key = JSON.stringify([groupBy, stats.complete, stats.rows.map(r => [r.key, r.unseen, r.total])]);
+        if (row.key === key) continue;
+        row.key = key;
+        row.faces.destroyChildren();
+        row.empty.visible = !stats.available;
+        row.caption.text = stats.complete ? '未见 / 总数' : '记录不全 · 仅参考';
+        if (modal.group) modal.group.label = '按' + ({ name: '牌名', number: '点数', suit: '花色' })[groupBy];
+        let x = 2;
+        for (const item of stats.rows) {
+          const name = (groupBy === 'suit' ? CARD_SUITS[item.key] : groupBy === 'number' ? RANKS[item.key] : item.key) || '未知';
+          const width = Math.max(60, Array.from(name).length * 15 + 10);
+          label(laya, row.faces, name, x, 5, width, 25, { align: 'center', fontSize: 15, bgColor: '#eee0c5' });
+          label(laya, row.faces, item.unseen + ' / ' + item.total, x, 30, width, 25,
+            { align: 'center', fontSize: 15, bold: true, color: item.unseen ? '#44321f' : '#907f68', bgColor: '#fff9e9' });
+          x += width + 4;
+        }
+        row.contents.size(Math.max(row.scroll.width, x), 60);
+        row.scroll.refresh?.();
+        continue;
+      }
       let ids = data[row.kind];
       if (row.kind === 'discard') ids = sortCards(ids, order, getMeta);
       if (row.kind === 'bottom') ids = ids.slice().reverse();
@@ -369,14 +402,24 @@ export function createCardPresentation(runtime, getMeta, getState, readCount) {
         const faces = new laya.Sprite();
         contents.addChild(faces);
         modal.rows.push({ kind, direction, group, caption, scroll, contents, empty, faces, key: '' });
-        if (kind !== 'discard' || !SgsAppTabButton) continue;
+        if (!['stats', 'discard'].includes(kind) || !SgsAppTabButton) continue;
         const sort = new SgsAppTabButton();
         sort.init?.();
         sort.pos(28, 51);
         sort.size(121, 29);
         sort.labelSize = 15;
-        sort.name = 'sgs-remake-discard-sort';
+        sort.name = 'sgs-remake-' + kind + '-sort';
         group.addChild(sort);
+        if (kind === 'stats') {
+          modal.group = sort;
+          modal.releaseGroup = runtime.on(sort, laya.Event.CLICK, click => {
+            click?.stopPropagation?.();
+            groupBy = ({ name: 'suit', suit: 'number', number: 'name' })[groupBy];
+            scroll.scrollTo?.(0, 0);
+            paintDeck();
+          });
+          continue;
+        }
         modal.sort = sort;
         modal.releaseButton = runtime.on(sort, laya.Event.CLICK, click => {
           click?.stopPropagation?.();
@@ -430,7 +473,7 @@ export function createCardPresentation(runtime, getMeta, getState, readCount) {
       }
       // Draw over seat status tips while staying below the table's next layer.
       revealOwner.zOrder = (seatContainer.zOrder ?? 0) + 0.5;
-      revealLayout(runtime, scene, getState(), getMeta, revealOwner, boxes, revealScroll);
+      revealLayout(runtime, scene, getState(), getMeta, revealOwner, boxes, revealScroll, source);
     } else if (revealOwner) clearReveal();
   }
 
