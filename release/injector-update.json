@@ -1,14 +1,14 @@
 {
-  "tag_name": "v1.1.7",
+  "tag_name": "v1.1.9",
   "draft": false,
   "prerelease": false,
   "assets": [
     {
-      "name": "sgs-ol-apk-injector-v1.1.7-windows-x64.zip",
+      "name": "sgs-ol-apk-injector-v1.1.9-windows-x64.zip",
       "state": "uploaded",
-      "size": 30460488,
-      "digest": "sha256:e39878d268a2b2a152ebf3320b7915a58041a19a2d9e78b76c227553bd9ac8b8",
-      "browser_download_url": "https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/releases/download/v1.1.7/sgs-ol-apk-injector-v1.1.7-windows-x64.zip"
+      "size": 30466953,
+      "digest": "sha256:487a3518ea596f75523b0364218defe0d25da310927710ec9b300b893b349638",
+      "browser_download_url": "https://github.com/Usernametoolongmaximumis39/sgs-ol-android-toolbox/releases/download/v1.1.9/sgs-ol-apk-injector-v1.1.9-windows-x64.zip"
     }
   ]
 }
