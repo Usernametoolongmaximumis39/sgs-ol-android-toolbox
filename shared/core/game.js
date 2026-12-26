@@ -67,7 +67,7 @@ function sceneName(scene) {
 }
 function isGameScene(scene) {
   return alive(scene) && Boolean(isNativePokerTable(scene) || read(() => scene.SelfSeatUi) || read(() => scene.selfSeatUI)
-    || read(() => scene.seatContainer.seatUIs) || sceneName(scene) === 'GameScene');
+    || read(() => scene.seatContainer?.seatUIs) || sceneName(scene) === 'GameScene');
 }
 function isReplayScene(scene) {
   // Resume means reconnect, not replay. Require explicit replay evidence.
@@ -81,15 +81,15 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
   let providers = new Set();
   let definitionTables = new WeakMap();
   let deckDefinitions = null;
-  let sceneCycle = null;
+  let sceneCycle = null, hiddenLayer = null;
   const listeners = new Set();
 
-  function walk(predicate, root = read(() => win.Laya.stage)) {
+  function walk(predicate, root = read(() => win.Laya.stage), visibleOnly = false) {
     const limit = 4000;
     const queue = root ? [root] : [], seen = new Set();
     for (let i = 0; i < queue.length; i++) {
       const item = queue[i];
-      if (!alive(item) || seen.has(item)) continue;
+      if (!alive(item) || seen.has(item) || (visibleOnly && read(() => item.visible) === false)) continue;
       seen.add(item);
       if (read(() => predicate(item))) return item;
       const nodes = children(item);
@@ -100,7 +100,7 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
 
   function getDispatcher() {
     if (sceneCycle && 'dispatcher' in sceneCycle) return sceneCycle.dispatcher;
-    if (!alive(dispatcher) || !alive(dispatcherOwner)) {
+    if (!alive(dispatcher) || !alive(dispatcherOwner) || (dispatcher !== dispatcherOwner && read(() => dispatcherOwner.ged) !== dispatcher)) {
       dispatcher = dispatcherOwner = null;
       walk(node => {
         // Read ged on existing UI objects, never a fabricated PopUpWindow.
@@ -108,7 +108,7 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
         if (alive(candidate) && object(read(() => candidate._events))) {
           dispatcher = candidate; dispatcherOwner = node; return true;
         }
-        if (read(() => node._events.SWITCH_SCENE) || read(() => node._events.HIDE_WINDOW)) {
+        if (read(() => node._events?.SWITCH_SCENE || node._events?.HIDE_WINDOW)) {
           dispatcher = dispatcherOwner = node; return true;
         }
         return false;
@@ -119,7 +119,8 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
   }
 
   function eventCallerFrom(target, event, predicate) {
-    const handlers = read(() => target._events[event]);
+    const handlers = read(() => target?._events?.[event]);
+    if (!handlers) return null;
     for (const entry of Array.isArray(handlers) ? handlers : [handlers]) {
       const candidate = read(() => entry.caller);
       if (alive(candidate) && read(() => predicate(candidate))) return candidate;
@@ -133,8 +134,21 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
 
   function stageScene() {
     if (sceneCycle && 'rendered' in sceneCycle) return sceneCycle.rendered;
-    const layer = walk(node => node.name === 'SceneLayer' || node.layerOrder === 2);
-    const scene = layer && (children(layer).filter(node => node !== layer && alive(node) && read(() => node.visible) !== false).at(-1) || null);
+    const root = read(() => win.Laya?.stage);
+    const isLayer = node => node.name === 'SceneLayer' || node.layerOrder === 2;
+    const layer = alive(root) && (read(() => isLayer(root)) ? root :
+      children(root).find(node => alive(node) && read(() => isLayer(node))) || walk(isLayer, root));
+    let scene = null;
+    hiddenLayer = null;
+    if (layer && read(() => layer.visible) === false) {
+      hiddenLayer = layer;
+    } else if (layer) {
+      const nodes = children(layer);
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i];
+        if (node !== layer && alive(node) && read(() => node.visible) !== false) { scene = node; break; }
+      }
+    }
     if (sceneCycle) sceneCycle.rendered = scene;
     return scene;
   }
@@ -152,14 +166,18 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
     if (sceneCycle && 'scene' in sceneCycle) return sceneCycle.scene;
     const nextStage = read(() => win.Laya.stage) || null;
     if (stage !== nextStage) { stage = nextStage; dispatcher = dispatcherOwner = null; providers = new Set(); deckDefinitions = null; }
-    const demo = read(() => win.__SGS_TOOLBOX_DEMO__.scene);
-    const manager = demo ? null : eventCaller('SWITCH_SCENE', value => 'CurrentScene' in value);
-    const managerScene = read(() => manager.CurrentScene);
-    // The visible scene layer wins during transitions, including return to hall.
+    const demo = read(() => win.__SGS_TOOLBOX_DEMO__?.scene);
+    // A mounted scene wins. Only search the stage for a router when needed.
     const rendered = demo ? null : stageScene();
+    // A detached dispatcher can remain alive after a router swap on the same stage.
+    if (!demo && !rendered) {
+      dispatcher = dispatcherOwner = null;
+      if (sceneCycle) delete sceneCycle.dispatcher;
+    }
+    const managerScene = demo || rendered ? null : read(() => eventCaller('SWITCH_SCENE', value => 'CurrentScene' in value)?.CurrentScene);
     const next = alive(demo) ? demo : rendered
-      || (alive(managerScene) && read(() => managerScene.visible) !== false ? managerScene : null)
-      || walk(node => read(() => node.visible) !== false && (GAME_SCENE.test(sceneName(node)) || isGameScene(node)));
+      || (alive(managerScene) && (!hiddenLayer || !children(hiddenLayer).includes(managerScene)) && read(() => managerScene.visible) !== false ? managerScene : null)
+      || walk(node => read(() => node.visible) !== false && (GAME_SCENE.test(sceneName(node)) || isGameScene(node)), nextStage, true);
     if (sceneCycle) sceneCycle.scene = next || null;
     if (next !== current) {
       current = next || null; providers = new Set(); dispatcher = dispatcherOwner = null; deckDefinitions = null;
@@ -183,11 +201,11 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
 
   function getClass(name) {
     if (typeof name !== 'string' || !name) return null;
-    return object(read(() => win.Laya.ClassUtils.getClass(name))) || object(read(() => win[name]));
+    return object(read(() => win.Laya?.ClassUtils?.getClass?.(name))) || object(read(() => win[name]));
   }
 
   function getSelf() {
-    const demo = read(() => win.__SGS_TOOLBOX_DEMO__.self);
+    const demo = read(() => win.__SGS_TOOLBOX_DEMO__?.self);
     if (demo) return demo;
     const nativeClass = selfClass || getClass('UserData');
     const stored = nativeClass && read(() => Object.getOwnPropertyDescriptor(nativeClass, 'self'));
@@ -196,7 +214,7 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
     // a hall or currency UI exposes the self model. In replays this getter is
     // the viewed player instead, so only use it outside viewer/replay mode.
     const context = getClass('GameContext');
-    if (read(() => context.IsViewerOrReplay()) === false && !isReplayScene(getScene())) {
+    if (read(() => context?.IsViewerOrReplay?.()) === false && !isReplayScene(getScene())) {
       const self = object(read(() => context.CurrentPlayer));
       if (number(read(() => self.ClientId))) return self;
     }
@@ -205,6 +223,7 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
     // Hall user UI / currency UI store NNt.Self in data or userData. Recover
     // its constructor, then read ONLY its stored static self, never another user.
     const inspectUserNode = node => {
+      if (!node) return false;
       for (const key of ['userData', 'data']) {
         const descriptor = read(() => Object.getOwnPropertyDescriptor(node, key));
         const value = descriptor && 'value' in descriptor ? descriptor.value : null;
@@ -216,17 +235,17 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
     };
     // The current client's flat money UI is drawn by addDrawChild rather than
     // added to _children, so starting in a game needs this exact native path.
-    if (!inspectUserNode(read(() => getScene().topMenu.moneyMenuUI))) walk(inspectUserNode);
+    if (!inspectUserNode(read(() => getScene()?.topMenu?.moneyMenuUI))) walk(inspectUserNode);
     return selfClass ? object(read(() => Object.getOwnPropertyDescriptor(selfClass, 'self').value)) : null;
   }
 
   function getServerProxy() {
     const scene = getScene();
-    const direct = read(() => scene.proxy) || read(() => scene.serverProxy);
+    const direct = read(() => scene?.proxy) || read(() => scene?.serverProxy);
     if (alive(direct)) return direct;
     // Existing HIDE_WINDOW caller is the WindowManager, which owns proxy.
     const manager = eventCaller('HIDE_WINDOW', value => object(value.proxy));
-    return object(read(() => manager.proxy)) || existingSingleton('ServerProxy');
+    return object(read(() => manager?.proxy)) || existingSingleton('ServerProxy');
   }
 
   function existingSingleton(name) {
@@ -488,7 +507,7 @@ export function createGameAdapter(win, scope, mobileSkinPort, { watchScene = tru
   }
 
   if (watchScene) scope?.interval(() => { getScene(); }, 500);
-  scope?.add(() => { listeners.clear(); providers.clear(); definitionTables = new WeakMap(); deckDefinitions = null; dispatcher = dispatcherOwner = current = stage = null; });
+  scope?.add(() => { listeners.clear(); providers.clear(); definitionTables = new WeakMap(); deckDefinitions = null; dispatcher = dispatcherOwner = current = stage = hiddenLayer = null; });
   return {
     getScene, getRenderedScene: stageScene, withSceneCycle, getDispatcher, getSelfSeatUI: () => selfUI(getScene()), getSeatUIs: () => seats(getScene()),
     getCardMeta, getCardFaceCatalog, loadCardFaceCatalog, getSnapshot, getClass, getServerProxy, getActivityManager, getMessageTargets, getCountdown, getSelf,

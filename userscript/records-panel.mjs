@@ -26,10 +26,10 @@ export function mountRecords(window, element, pane, ledger, matches, resetScroll
   const matchSection = element('section', 'section-block record-section');
   const ledgerHeading = element('div', 'record-heading');
   const matchHeading = element('div', 'record-heading');
-  const ledgerLink = button(element, 'record-link', '查看账本明细', () => show('ledger'));
-  const matchLink = button(element, 'record-link', '查看战绩详情', () => show('matches'));
-  ledgerHeading.append(element('h2', 'section-heading', '账本'), ledgerLink);
-  matchHeading.append(element('h2', 'section-heading', '战绩'), matchLink);
+  const ledgerLink = button(element, 'record-link', '查看明细 ›', () => show('ledger'));
+  const matchLink = button(element, 'record-link', '查看详情 ›', () => show('matches'));
+  ledgerHeading.append(element('h2', 'section-heading', '物品余额'), ledgerLink);
+  matchHeading.append(element('h2', 'section-heading', '战绩概览'), matchLink);
 
   const assets = element('div', 'record-assets');
   const warnings = element('div', 'record-alerts');
@@ -64,12 +64,23 @@ export function mountRecords(window, element, pane, ledger, matches, resetScroll
   overview.append(ledgerSection, matchSection);
 
   const detail = element('section', 'section-block record-section');
-  const back = button(element, 'record-link', '‹ 返回概览', () => show(''));
-  const detailHeading = element('h2', 'section-heading');
-  detailHeading.tabIndex = -1;
+  // One row: back, title or view switch, search. The search field replaces the middle.
+  const toolbar = element('div', 'record-toolbar');
+  const back = button(element, 'icon-button', '', () => show(''));
+  back.setAttribute('aria-label', '返回概览');
+  back.append(createIcon(document, 'back'));
+  const detailHeading = element('h2', 'section-heading', '账本明细');
   const search = element('input', 'record-input');
   search.type = 'search';
-  const modes = element('div', 'record-filters');
+  const searchToggle = button(element, 'icon-button', '', () => {
+    searching = !searching;
+    if (!searching && search.value) { search.value = ''; page = 0; }
+    render();
+    if (searching) search.focus();
+  });
+  const searchIcon = createIcon(document, 'search'), closeIcon = createIcon(document, 'close');
+  searchToggle.append(searchIcon, closeIcon);
+  const modes = element('div', 'record-chips');
   modes.setAttribute('role', 'group');
   modes.setAttribute('aria-label', '对局模式');
   const filters = [['all', '全部'], ...Object.entries(MODES)].map(([id, name]) => {
@@ -77,11 +88,12 @@ export function mountRecords(window, element, pane, ledger, matches, resetScroll
     modes.append(ctrl);
     return [id, ctrl];
   });
-  const matchTabs = element('div', 'record-filters');
+  const matchTabs = element('div', 'segments');
   matchTabs.setAttribute('role', 'group');
   matchTabs.setAttribute('aria-label', '战绩内容');
-  const historyTabs = [['games', '对局记录'], ['generals', '武将统计']].map(([id, name]) => {
-    const ctrl = button(element, 'record-filter', name, () => { matchTab = id; page = 0; render(); });
+  const historyTabs = [['games', '对局', '对局记录'], ['generals', '武将', '武将统计']].map(([id, name, label]) => {
+    const ctrl = button(element, '', name, () => { matchTab = id; page = 0; render(); });
+    ctrl.setAttribute('aria-label', label);
     matchTabs.append(ctrl);
     return [id, ctrl];
   });
@@ -92,27 +104,33 @@ export function mountRecords(window, element, pane, ledger, matches, resetScroll
   const next = button(element, 'record-filter', '下一页', () => turn(1));
   const pageLabel = element('span', 'record-note');
   pagination.append(previous, pageLabel, next);
-  detail.append(back, detailHeading, search, modes, matchTabs, summary, list, pagination);
+  toolbar.append(back, detailHeading, matchTabs, search, searchToggle);
+  detail.append(toolbar, modes, summary, list, pagination);
   detail.hidden = true;
+  matchSection.hidden = true;
   pane.append(overview, detail);
 
+  let kind = 'ledger', searching = false;
   let selection = '', mode = 'all', matchTab = 'games', page = 0, account = '', active = false, pending = false, disposed = false;
   let assetSignature;
   function turn(step) { page += step; render(); resetScroll(); }
   search.addEventListener('input', () => { page = 0; render(); });
-  function show(which) {
-    const previousView = selection;
+  function reset(which) {
     selection = which;
     page = 0;
     search.value = '';
+    searching = false;
     mode = 'all';
     matchTab = 'games';
     overview.hidden = Boolean(which);
     detail.hidden = !which;
+  }
+  function show(which) {
+    reset(which);
     render();
     resetScroll();
-    if (which) detailHeading.focus();
-    else (previousView === 'ledger' ? ledgerLink : matchLink).focus();
+    if (which) back.focus();
+    else (kind === 'ledger' ? ledgerLink : matchLink).focus();
   }
   function queueRender() {
     if (!active || pending) return;
@@ -201,10 +219,16 @@ export function mountRecords(window, element, pane, ledger, matches, resetScroll
 
   function displayDetail(state) {
     const isLedger = selection === 'ledger';
-    detailHeading.textContent = isLedger ? '账本明细' : '战绩详情';
     search.placeholder = isLedger ? '搜索物品名称或 ID' : '搜索武将名称或 ID';
     search.setAttribute('aria-label', search.placeholder);
-    modes.hidden = matchTabs.hidden = isLedger;
+    modes.hidden = isLedger;
+    detailHeading.hidden = searching || !isLedger;
+    matchTabs.hidden = searching || isLedger;
+    search.hidden = !searching;
+    searchToggle.setAttribute('aria-label', searching ? '关闭搜索' : '搜索');
+    // SVG elements have no hidden property, only the attribute.
+    searchIcon.toggleAttribute('hidden', searching);
+    closeIcon.toggleAttribute('hidden', !searching);
     for (const [id, ctrl] of filters) ctrl.setAttribute('aria-pressed', String(mode === id));
     for (const [id, ctrl] of historyTabs) ctrl.setAttribute('aria-pressed', String(matchTab === id));
     const rows = !state?.who.id ? [] : isLedger
@@ -231,12 +255,27 @@ export function mountRecords(window, element, pane, ledger, matches, resetScroll
     const currentLedger = ledger?.summary(), currentMatches = matches?.view();
     const id = currentLedger?.who.id ?? currentMatches?.who.id ?? '';
     if (id !== account) { account = id; page = 0; search.value = ''; }
-    if (!selection) { printLedger(currentLedger); printMatches(currentMatches); }
-    else displayDetail(selection === 'ledger' ? ledger?.view() : currentMatches);
+    if (!selection) {
+      if (kind === 'ledger') printLedger(currentLedger);
+      else printMatches(currentMatches);
+    } else displayDetail(selection === 'ledger' ? ledger?.view() : currentMatches);
   }
 
   const offLedger = ledger?.subscribe(queueRender), offMatches = matches?.subscribe(queueRender);
   return {
+    select(next) {
+      if (kind === next) return;
+      kind = next;
+      ledgerSection.hidden = next !== 'ledger';
+      matchSection.hidden = next !== 'matches';
+      reset('');
+      if (active) render();
+    },
+    back() {
+      if (!selection) return false;
+      show('');
+      return true;
+    },
     setActive(value) {
       if (active === value) return;
       active = value;

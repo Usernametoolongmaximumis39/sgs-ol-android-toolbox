@@ -170,8 +170,9 @@ function reveal(state, ids, key, seq, count, authoritative = false) {
 
 function snapshot(state, data, seq) {
   state.cardMeta ||= {};
+  const deck = data.cardMeta && new Set(state.deckIds);
   for (const [id, value] of Object.entries(data.cardMeta || {}).slice(0, 2048)) {
-    if (!state.deckIds.includes(Number(id)) || !value || typeof value !== 'object') continue;
+    if (!deck.has(Number(id)) || !value || typeof value !== 'object') continue;
     if (Number.isInteger(value.suit) && value.suit >= 1 && value.suit <= 4 && Number.isInteger(value.number) && value.number >= 1 && value.number <= 13)
       state.cardMeta[id] = { suit: value.suit, number: value.number, type: Number.isInteger(value.type) ? value.type : 0 };
   }
@@ -185,6 +186,7 @@ function snapshot(state, data, seq) {
     if (!validSeat(seatId)) continue;
     delete state.seats[seatId];
     const keys = new Set(Object.values(state.zones).filter(value => value.seatId === seatId).map(value => value.key));
+    if (!keys.size) continue;
     for (const key of keys) delete state.zones[key];
     for (const item of Object.values(state.cards)) {
       if (item.locations.some(key => keys.has(key))) item.locations = [...new Set(item.locations.map(key => keys.has(key) ? '?' : key))];
@@ -959,13 +961,38 @@ export function normalizeCardPayload(payload = {}) {
 }
 
 export function reduce(previous, event) {
+  return applyEvent(previous, event, false);
+}
+
+// Only for a privately owned live model. Journal consumers retain immutable history.
+export function reduceLive(previous, event) {
+  return applyEvent(previous, event, true);
+}
+
+function applyEvent(previous, event, live) {
   if (!event || !EVENT_TYPES.has(event.type)) return previous;
   const data = event.type.startsWith('toolbox:') ? event.payload || {} : normalizeCardPayload(event.payload);
   if (data.isSend || event.type === 'toolbox:snapshot' && (data.pokerReplay || data.pokerTable)) return previous;
   const seq = Number(event.seq) || previous.lastSeq + 1;
   const changedSession = previous.sessionId !== null && event.sessionId != null && event.sessionId !== previous.sessionId;
   if (!changedSession && seq <= previous.lastSeq) return previous;
-  let state = changedSession ? initialState() : clone(previous);
+  // Stage writes until the event succeeds. Moves typically touch only a few cards.
+  let draft, touched;
+  let state;
+  if (changedSession) state = initialState();
+  else if (live && event.type === 'PubGsCMoveCard') {
+    state = clone({ ...previous, cards: null });
+    touched = Object.create(null);
+    draft = state.cards = new Proxy({ ...previous.cards }, {
+      get(cards, key) {
+        if (Object.prototype.hasOwnProperty.call(cards, key) && !Object.prototype.hasOwnProperty.call(touched, key)) {
+          touched[key] = cards[key] = clone(cards[key]);
+        }
+        return cards[key];
+      },
+      set(cards, key, value) { touched[key] = cards[key] = value; return true; },
+    });
+  } else state = clone(previous);
   state.sessionId = event.sessionId ?? state.sessionId;
   state.lastSeq = seq;
   state.lastEvent = event.type;
@@ -1080,6 +1107,10 @@ export function reduce(previous, event) {
       break;
   }
   pruneSources(state, previous, event.type, data);
+  if (draft && state.cards === draft) {
+    Object.assign(previous.cards, touched);
+    state.cards = previous.cards;
+  }
   return state;
 }
 

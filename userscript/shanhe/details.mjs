@@ -96,6 +96,7 @@ function updateContent(card, node) {
   header.overflow = 'hidden';
   body.wordWrap = true;
   card.key = '';
+  card.variants = null;
 }
 
 function sizeCard(laya, card, slot) {
@@ -130,7 +131,7 @@ function sizeCard(laya, card, slot) {
 export function createNodeDetails(runtime, layer, scene) {
   const { window } = runtime, laya = window.Laya;
   const cards = new Map();
-  let entries = [], frame, openedAt, nextMeasure = 0, lastGeometry = '';
+  let entries = [], frame, measurement, openedAt, lastGeometry = '';
 
   function place() {
     const geometry = mapGeometry(window, layer, scene);
@@ -149,6 +150,9 @@ export function createNodeDetails(runtime, layer, scene) {
       let card = cards.get(node.id);
       if (!card) { card = makeCard(laya, layer, node.id); cards.set(node.id, card); }
       updateContent(card, node);
+      // Moving anchors do not change text wrapping or the set of candidate sizes.
+      if (card.variants && card.viewportW === viewport.w && card.viewportH === viewport.h)
+        return { id: node.id, anchor, variants: card.variants, card };
       const sizes = new Map();
       for (const [w, h] of CARD_SIZES) {
         const size = { w: Math.min(Math.max(w, card.minimumWidth), viewport.w, card.preferredWidth), h: Math.min(h, viewport.h) };
@@ -157,6 +161,9 @@ export function createNodeDetails(runtime, layer, scene) {
         sizes.set(`${size.w}:${height}`, { w: size.w, h: height, scroll: card.range });
       }
       const variants = [...sizes.values()].sort((a, b) => a.scroll - b.scroll);
+      card.variants = variants;
+      card.viewportW = viewport.w;
+      card.viewportH = viewport.h;
       return { id: node.id, anchor, variants, card };
     });
     const preferred = specs.map(spec => {
@@ -189,15 +196,30 @@ export function createNodeDetails(runtime, layer, scene) {
 
   function tick(now) {
     openedAt ??= now;
-    if (now >= nextMeasure) { nextMeasure = now + 250; place(); }
     const elapsed = now - openedAt;
     for (const card of cards.values()) {
-      if (!card.range) { card.body.y = 0; continue; }
+      if (!card.range) continue;
       const travel = card.range / speed * 1000;
       const position = Math.max(0, (elapsed % (2 * hold + travel)) - hold);
-      card.body.y = -Math.round(Math.min(card.range, position / travel * card.range));
+      const y = -Math.round(Math.min(card.range, position / travel * card.range));
+      if (card.body.y !== y) card.body.y = y;
     }
     frame = window.requestAnimationFrame(tick);
+  }
+
+  function measure() {
+    place();
+    let scroll = false;
+    for (const card of cards.values()) {
+      if (card.range) scroll = true;
+      else if (card.body.y) card.body.y = 0;
+    }
+    if (scroll && layer.visible) {
+      if (frame == null) frame = window.requestAnimationFrame(tick);
+    } else if (frame != null) {
+      window.cancelAnimationFrame(frame);
+      frame = undefined;
+    }
   }
 
   return {
@@ -205,14 +227,15 @@ export function createNodeDetails(runtime, layer, scene) {
       if (!next.length) { this.clear(); return; }
       entries = next;
       lastGeometry = '';
-      place();
-      if (frame == null) frame = window.requestAnimationFrame(tick);
+      measure();
+      measurement ??= window.setInterval(measure, 250);
     },
     clear() {
       if (frame != null) window.cancelAnimationFrame(frame);
-      frame = openedAt = undefined;
+      if (measurement != null) window.clearInterval(measurement);
+      measurement = frame = openedAt = undefined;
+      entries = [];
       lastGeometry = '';
-      nextMeasure = 0;
       layer.graphics.clear();
       for (const card of cards.values()) card.root.destroy(true);
       cards.clear();

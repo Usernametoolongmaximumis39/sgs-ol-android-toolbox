@@ -211,9 +211,9 @@ function createRevealScroll(runtime) {
   return { create, paint };
 }
 
-function revealLayout(runtime, scene, state, getMeta, owner, boxes, scroller, source) {
+function revealLayout(runtime, scene, state, getMeta, owner, boxes, scroller, source, hands) {
   const laya = runtime.window.Laya, stage = laya.stage;
-  const visible = new Set(), hands = indexHandCards(state);
+  const visible = new Set();
   const columns = runtime.setting?.('revealColumns') ?? REVEAL_FULL_CARDS;
   owner.alpha = (runtime.setting?.('revealOpacity') ?? 100) / 100;
   const hand = scene.SelfSeatUi?.cardContainer, rect = hand?.HandCardRect ?? hand?.handCardRect;
@@ -263,11 +263,12 @@ export function createCardPresentation(runtime, getMeta, getState, readCount, so
   const laya = runtime.window.Laya, stage = laya.stage;
   let scene, entry, entryOwner, releaseEntry, revealOwner, modal, releaseOutside, order = 'time', groupBy = 'name';
   const boxes = new Map(), revealScroll = createRevealScroll(runtime);
+  let hands, handSeq;
 
   function clearReveal() {
     for (const box of boxes.values()) box.destroy();
     if (revealOwner && !revealOwner.destroyed) revealOwner.destroy(true);
-    revealOwner = null;
+    revealOwner = hands = null;
     boxes.clear();
   }
 
@@ -302,10 +303,11 @@ export function createCardPresentation(runtime, getMeta, getState, readCount, so
   function paintDeck() {
     if (!modal) return;
     const current = getState(), pile = current.zones[zoneKey(1)], count = readCount(scene?.gameRoundInfo) ?? current.deckRemaining;
-    const stats = deckComposition(current, groupBy, getMeta);
-    const data = { stats: stats.rows, yicheng: yichengDisplayCards(current), top: pile?.top ?? [], bottom: pile?.bottom ?? [], discard: current.discardTurn };
-    // Cards in the exchange window have left the draw pile. Keep the two rows separate until the return move.
-    const showExchange = data.yicheng.length > 0;
+    const now = Date.now();
+    // Native counts, slash limits and viewport can change independently of the journal.
+    const repaint = modal.seq !== current.lastSeq || modal.groupBy !== groupBy || modal.order !== order || now >= modal.retryAt;
+    const data = repaint && { yicheng: yichengDisplayCards(current), top: pile?.top ?? [], bottom: pile?.bottom ?? [], discard: current.discardTurn };
+    const showExchange = repaint ? data.yicheng.length > 0 : modal.showExchange;
     if (modal.showExchange !== showExchange) {
       modal.showExchange = showExchange;
       const { root } = modal;
@@ -327,6 +329,13 @@ export function createCardPresentation(runtime, getMeta, getState, readCount, so
       title += left === Infinity ? ' · 出杀不限' : Number.isSafeInteger(left) ? ` · 可出杀 ${left} 次` : ' · 出杀次数未知';
     }
     if (modal.title !== title) { modal.title = title; modal.root.Title = title; }
+    if (!repaint) return;
+    const stats = deckComposition(current, groupBy, getMeta);
+    // Missing native card definitions are retried by getMeta after 1500 ms.
+    modal.seq = current.lastSeq;
+    modal.groupBy = groupBy;
+    modal.order = order;
+    modal.retryAt = now + 1500;
     for (const row of modal.rows) {
       if (row.kind === 'stats') {
         const key = JSON.stringify([groupBy, stats.complete, stats.rows.map(r => [r.key, r.unseen, r.total])]);
@@ -478,7 +487,12 @@ export function createCardPresentation(runtime, getMeta, getState, readCount, so
       }
       // Draw over seat status tips while staying below the table's next layer.
       revealOwner.zOrder = (seatContainer.zOrder ?? 0) + 0.5;
-      revealLayout(runtime, scene, getState(), getMeta, revealOwner, boxes, revealScroll, source);
+      const state = getState();
+      if (!hands || state.lastSeq !== handSeq) {
+        hands = indexHandCards(state);
+        handSeq = state.lastSeq;
+      }
+      revealLayout(runtime, scene, state, getMeta, revealOwner, boxes, revealScroll, source, hands);
     } else if (revealOwner) clearReveal();
   }
 

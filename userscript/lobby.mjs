@@ -103,21 +103,31 @@ function createVisibilityMasks(runtime) {
 
 function installRemakePresentation(runtime, scope) {
   const visibility = createVisibilityMasks(runtime);
-  const patched = new WeakMap();
+  const patched = new Map();
   const windowManager = () => findNativeListenerOwner(runtime.dispatcher, ['OPEN_WINDOW'], target => typeof target?.GetWindowData === 'function');
-  const isBadgeImage = node => badgeTexture.test(String(read(() => node.source?.url ?? node.texture?.url) || ''));
+  // A masked sprite's visible getter can be queried on every Laya frame.
+  const badgeImages = new WeakMap();
+  function isBadgeImage(node) {
+    const url = read(() => node.source?.url ?? node.texture?.url);
+    if (!url) return false;
+    const cached = badgeImages.get(node);
+    if (cached?.url === url) return cached.match;
+    const match = badgeTexture.test(String(url));
+    if (typeof url === 'string') badgeImages.set(node, { url, match });
+    return match;
+  }
 
   function after(target, method, callback) {
     if (typeof target?.[method] !== 'function') return;
     let methods = patched.get(target);
-    if (!methods) patched.set(target, methods = new Set());
+    if (!methods) patched.set(target, methods = new Map());
     if (methods.has(method)) return;
     const result = read(() => scope.patch(target, method, original => function (...args) {
       const value = Reflect.apply(original, this, args);
       read(() => callback(this));
       return value;
     }));
-    if (result) methods.add(method);
+    if (result) methods.set(method, result);
   }
 
   function hideBanners(scene) {
@@ -142,16 +152,34 @@ function installRemakePresentation(runtime, scope) {
     visibility.mask(scene?.mainUI?.rightBottom?.btnMoreRed, 'blockBadges');
   }
 
-  function hideBadges(scene) {
-    if (!runtime.enabled('blockBadges')) return;
+  let scan, scanFrame, nextScan = 0, lastScene;
+  function stopScan() {
+    scan = null;
+    if (scanFrame != null) runtime.window.cancelAnimationFrame?.(scanFrame);
+    scanFrame = undefined;
+  }
+  scope.add(stopScan);
+  function hideBadges(scene, urgent) {
+    if (!runtime.enabled('blockBadges')) { stopScan(); nextScan = 0; return; }
+    if (scene !== lastScene) { stopScan(); lastScene = scene; nextScan = 0; }
+    if (scan || !urgent && Date.now() < nextScan) return;
+    nextScan = Date.now() + 3600;
     const tab = runtime.classes?.SgsTabButton?.prototype;
     for (const [method, keys] of Object.entries(badgeMethods)) {
       after(tab, method, node => { for (const key of keys) visibility.mask(node[key], 'blockBadges'); });
     }
-    const queue = [scene, runtime.window.Laya?.stage];
-    const seen = new Set();
-    for (let index = 0; index < queue.length && index < 1600; index++) {
-      const node = queue[index];
+    scan = { queue: [scene, runtime.window.Laya?.stage], seen: new Set(), index: 0 };
+    scanBadges();
+  }
+
+  function scanBadges() {
+    scanFrame = undefined;
+    if (!scan || scope.closed || !runtime.enabled('blockBadges')) { scan = null; return; }
+    const { queue, seen } = scan;
+    // Discovery is a fallback for unpatched native widgets, never a full frame's work.
+    const end = Math.min(scan.index + 96, 1600);
+    while (scan.index < end && scan.index < queue.length) {
+      const node = queue[scan.index++];
       if (!node || typeof node !== 'object' || node.destroyed || seen.has(node)) continue;
       seen.add(node);
       if (isBadgeImage(node)) visibility.mask(node, 'blockBadges', isBadgeImage);
@@ -160,13 +188,19 @@ function installRemakePresentation(runtime, scope) {
       }
       for (const key of childrenKeys) {
         const children = read(() => node[key]);
-        if (Array.isArray(children)) queue.push(...children.slice(0, Math.max(0, 1600 - queue.length)));
+        if (Array.isArray(children)) for (let i = 0; i < children.length && queue.length < 1600; i++) queue.push(children[i]);
       }
+    }
+    if (scan.index >= queue.length) scan = null;
+    else if (runtime.window.requestAnimationFrame) scanFrame = runtime.window.requestAnimationFrame(scanBadges);
+    else {
+      const pending = scan;
+      scope.timeout(() => { if (pending === scan) scanBadges(); }, 16);
     }
   }
 
   // The stock login queue needs its native continuation even when it does not open the ad.
-  const queues = new WeakSet();
+  const queues = new Map();
   function prepareLoginQueue() {
     const queue = findNativeListenerOwner(runtime.dispatcher, ['FIRSTLOING_INITED'], target =>
       typeof target?.ShowAdsAndSignBySequence === 'function' && typeof target.showWin === 'function' && typeof target.closePreWin === 'function');
@@ -175,7 +209,7 @@ function installRemakePresentation(runtime, scope) {
       if (name === 'AdPushWindow' && runtime.enabled('blockSplash')) return this.closePreWin(name);
       return Reflect.apply(original, this, [name, ...args]);
     }));
-    if (result) queues.add(queue);
+    if (result) queues.set(queue, result);
   }
 
   const closingAds = new WeakSet();
@@ -190,16 +224,22 @@ function installRemakePresentation(runtime, scope) {
     });
   }
 
-  function refresh() {
+  function refresh(urgent = false) {
     const scene = runtime.scene();
+    for (const [target, methods] of patched) if (read(() => target.destroyed)) {
+      for (const release of methods.values()) release();
+      patched.delete(target);
+    }
+    for (const [queue, release] of queues) if (read(() => queue.destroyed)) { release(); queues.delete(queue); }
     visibility.refresh();
     prepareLoginQueue();
     hideBanners(scene);
-    hideBadges(scene);
+    hideBadges(scene, urgent);
   }
 
   runtime.on(runtime.dispatcher, 'OPENED_WINDOW', name => {
     if ((name?.WindowName || name) === 'AdPushWindow') closeOpenedAd();
+    nextScan = 0;
   });
   runtime.on(runtime.dispatcher, 'EXECUTE_SWITCH_SCENE', () => queueMicrotask(() => { if (!scope.closed) refresh(); }));
   scope.interval(refresh, 900);
@@ -379,12 +419,11 @@ function createLobbyRewards(runtime, scope, game) {
   }
 
   return {
-    snapshot, setOption,
+    snapshot, setOption, controls: controller.controls, subscribe: controller.subscribeControls,
     updateAutomatic(automatic) {
       controller.options({ automatic });
       if (automatic) void controller.run();
     },
-    subscribe(listener) { return controller.subscribe(() => listener(snapshot())); },
   };
 }
 
@@ -407,13 +446,13 @@ export function installLobby(runtime) {
   const refreshNative = installRemakePresentation(runtime, scope);
   const rewards = createLobbyRewards(runtime, scope, game);
   let claiming = runtime.enabled('autoClaim');
-  runtime.onSettings(() => {
-    effects.setMany(currentEffects());
-    refreshNative();
+  runtime.onSettings(key => {
+    if (key === 'blockSplash' || key === 'blockBroadcast') effects.setMany(currentEffects());
+    if (key === 'blockBadges' || key === 'blockBanners' || key === 'blockSplash') refreshNative(true);
     const next = runtime.enabled('autoClaim');
     if (claiming === next) return;
     claiming = next;
     rewards.updateAutomatic(claiming);
   });
-  return { game, effects: effects.getStatus, rewards: rewards.snapshot, rewardControls: rewards };
+  return { game, effects: effects.getStatus, rewards: rewards.snapshot, rewardControls: { ...rewards, snapshot: rewards.controls } };
 }

@@ -1,7 +1,7 @@
 import { nativeSeat, nativeSeatId, nativeSeatOccupied } from '@toolbox/src/core/seat.js';
 import { createStableAttack } from '@toolbox/src/core/stable-attack.js';
 import { read } from '@toolbox/src/shared/safe-read.js';
-import { CARD_JOURNAL_EVENTS, cardIds, initialState, metadata, reduce } from '@toolbox/src/plugins/cards/model.js';
+import { CARD_JOURNAL_EVENTS, cardIds, initialState, metadata, reduceLive } from '@toolbox/src/plugins/cards/model.js';
 import { createSkillCounts } from '@toolbox/src/plugins/cards/skill-counts.js';
 import { isNativePokerTable } from '@toolbox/src/shared/poker-table-mode.js';
 import { projectCardMessage } from './cards/packets.mjs';
@@ -46,9 +46,27 @@ function makeSnapshot(scene, context) {
     selfSeatId, ...(Array.isArray(ownHand) && { handCardIds: cardIds(ownHand) }), emptySeatIds, seats };
 }
 
+function sameIds(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameSnapshot(a, b) {
+  if (!a || a.sceneName !== b.sceneName || a.modeId !== b.modeId || a.selfSeatId !== b.selfSeatId ||
+      !sameIds(a.handCardIds, b.handCardIds) || !sameIds(a.emptySeatIds, b.emptySeatIds) || a.seats.length !== b.seats.length) return false;
+  for (let i = 0; i < a.seats.length; i++) {
+    const left = a.seats[i], right = b.seats[i];
+    if (left.seatId !== right.seatId || left.dead !== right.dead || left.handCount !== right.handCount ||
+        !sameIds(left.knownHandCardIds, right.knownHandCardIds)) return false;
+  }
+  return true;
+}
+
 export function installCards(runtime) {
   const { window } = runtime, laya = window.Laya;
-  let state = initialState(), sequence = 0, sessionId = 1, snapshotKey = '', scene = null, settled = false;
+  let state = initialState(), sequence = 0, sessionId = 1, lastSnapshot, scene = null, settled = false;
   let lastHandSync = 0;
   const shownCaches = new Map();
   let metadataDeck = null, metadataReady = false, nextMetadataAttempt = 0;
@@ -87,14 +105,14 @@ export function installCards(runtime) {
 
   function addEvent(type, payload) {
     stableAttack.observe(type, payload);
-    state = reduce(state, { type, payload, seq: ++sequence, sessionId });
+    state = reduceLive(state, { type, payload, seq: ++sequence, sessionId });
   }
 
   function reset() {
     stableAttack.reset();
     state = initialState();
     sessionId += 1;
-    snapshotKey = '';
+    lastSnapshot = undefined;
     shownCaches.clear();
     definitions.clear();
     unresolved.clear();
@@ -119,7 +137,7 @@ export function installCards(runtime) {
         if (type === 'MsgGameOver') settled = true;
         if (type === 'MsgGamePlayCardNtf' || type === 'MsgReconnectGame') {
           settled = false;
-          snapshotKey = '';
+          lastSnapshot = undefined;
           shownCaches.clear();
         }
         // A skill prompt can arrive in the same task as the opening deck,
@@ -151,7 +169,7 @@ export function installCards(runtime) {
     if (next !== scene) {
       if (scene) { reset(); settled = false; }
       scene = next;
-      snapshotKey = '';
+      lastSnapshot = undefined;
     }
     if (scene?.fed !== fed) {
       offReplay?.();
@@ -165,7 +183,7 @@ export function installCards(runtime) {
     syncPacketSource();
     syncScene();
     if (scene && !settled) {
-      const snapshot = makeSnapshot(scene, runtime.game), key = JSON.stringify(snapshot);
+      const snapshot = makeSnapshot(scene, runtime.game);
       if (metadataDeck !== state.deckStartSeq) {
         metadataDeck = state.deckStartSeq;
         metadataReady = false;
@@ -178,11 +196,13 @@ export function installCards(runtime) {
           const { suit, number, type } = getMeta(id);
           if (suit > 0 && number > 0) cardMeta[id] = { suit, number, type: Number(type) || 0 };
         }
-        metadataReady = Object.keys(cardMeta).length === state.deckIds.length;
-        if (Object.keys(cardMeta).length > Object.keys(state.cardMeta).length) snapshot.cardMeta = cardMeta;
+        const loaded = Object.keys(cardMeta).length;
+        metadataReady = loaded === state.deckIds.length;
+        if (loaded > Object.keys(state.cardMeta).length) snapshot.cardMeta = cardMeta;
       }
-      if (key !== snapshotKey || snapshot.cardMeta || (lastHandSync !== sequence && exceedsPublicHand(state, snapshot))) {
-        snapshotKey = key;
+      if (!sameSnapshot(lastSnapshot, snapshot) || snapshot.cardMeta || (lastHandSync !== sequence && exceedsPublicHand(state, snapshot))) {
+        // Reconciliation replaces seat counts and visible lists. Compare raw native values next time.
+        lastSnapshot = { ...snapshot, cardMeta: undefined, seats: snapshot.seats.map(row => ({ ...row })) };
         reconcilePublicHands(state, snapshot, shownCaches);
         addEvent('toolbox:snapshot', snapshot);
       }
@@ -196,18 +216,26 @@ export function installCards(runtime) {
     skillCounts.update(active?.SelfSeatUi, state, Boolean(active && runtime.enabled('skillCounts')));
   }
 
+  // Reduce packets immediately, but sample native UI only once per frame.
+  let frame;
   function schedule() {
     if (disposed || updatePending) return;
     updatePending = true;
-    window.queueMicrotask(() => { updatePending = false; sync(); });
+    const flush = () => { frame = undefined; updatePending = false; sync(); };
+    if (window.requestAnimationFrame) frame = window.requestAnimationFrame(flush);
+    else window.queueMicrotask(flush);
   }
 
   runtime.on(runtime.dispatcher, 'EXECUTE_SWITCH_SCENE', schedule);
   if (laya.stage) runtime.on(laya.stage, laya.Event.RESIZE, schedule);
   runtime.onSettings(schedule);
-  const timer = window.setInterval(sync, 180);
+  const timer = window.setInterval(() => {
+    if (window.document?.hidden) { syncPacketSource(); syncScene(); }
+    else if (!updatePending) sync();
+  }, 180);
   runtime.cleanup(() => {
     disposed = true;
+    if (frame != null) window.cancelAnimationFrame?.(frame);
     window.clearInterval(timer);
     subscriptions.splice(0).forEach(off => off());
     offReplay?.();

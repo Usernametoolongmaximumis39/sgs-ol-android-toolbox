@@ -29,6 +29,10 @@ const schemas = {
   MsgGameOver: ['Players', 'IsResume'], ClientLeavetableRep: [], ClientLoginRep: ['userID'],
   ClientSitdownRep: ['Result', 'RealModel'], CsClientReconnectinfoNtf: ['TypeID'],
 };
+// Compile the allowlist once, not for every message (and again for PB fallbacks).
+const projections = Object.fromEntries(Object.entries(schemas).map(([type, fields]) => [type,
+  [...fields, 'isSend'].map(key => [key, observationFieldNames[key] || cardFieldNames[key] || [key]]),
+]));
 const lists = new Set(['CardList', 'CardIDs', 'DestSeatIDs', 'list_card_id', 'Infos', 'GeneralData', 'Params', 'Datas', 'ItemParams', 'MData', 'Players']);
 const shortLists = new Set(['Infos', 'GeneralData', 'DestSeatIDs', 'Players']);
 export const isObservedMessage = type => typeof type === 'string' && Object.hasOwn(schemas, type);
@@ -39,11 +43,11 @@ function smallList(value, key) {
   const length = get(value, 'length'), cap = shortLists.has(key) ? 32 : 2048;
   if (!Number.isInteger(length) || length < 0 || length > cap) throw new Error(`${key} 长度超限或无效`);
   const result = [];
+  const fields = key === 'Infos' ? ['SeatID', 'CharacterID'] : key === 'GeneralData' ? ['index', 'cardID']
+    : key === 'Players' ? ['SeatID', 'Result', 'IsEscape'] : ['CardId', 'CardID', 'cardId', 'cardID', 'id'];
   for (let i = 0; i < length; i++) {
     const item = get(value, i);
     if (item && typeof item === 'object') {
-      const fields = key === 'Infos' ? ['SeatID', 'CharacterID'] : key === 'GeneralData' ? ['index', 'cardID']
-        : key === 'Players' ? ['SeatID', 'Result', 'IsEscape'] : ['CardId', 'CardID', 'cardId', 'cardID', 'id'];
       const record = {};
       for (const field of fields) { const val = scalar(get(item, field)); if (val !== undefined) record[field] = val; }
       result.push(record);
@@ -77,8 +81,7 @@ export function projectMessage(type, payload) {
 
 export function projectFields(type, sources) {
   const result = {};
-  for (const key of [...schemas[type], 'isSend']) {
-    const names = observationFieldNames[key] || cardFieldNames[key] || [key];
+  for (const [key, names] of projections[type]) {
     let empty;
     outer: for (const source of sources) for (const name of names) {
       const value = get(source, name);

@@ -9,9 +9,20 @@ export function createAndroidRecordingCloud(window, bridge, send) {
   let account = offlineAccount, priorState = '', sequence = 0;
   const http = new Map();
   const scope = new ResourceScope();
-  scope.listen(window, 'pagehide', () => { scope.dispose(); link.reset(); }, { once: true });
+  scope.listen(window, 'pagehide', event => {
+    if (event.persisted) return;
+    scope.dispose();
+    link.reset();
+    for (const finish of http.values()) finish(0, '同步界面已关闭');
+    delete window.__sgsolPrivateSyncResponse;
+  });
 
-  window.__sgsolPrivateSyncResponse = (id, status, text, last) => http.get(id)?.(status, text, last);
+  window.__sgsolPrivateSyncResponse = (id, status, text, last) => {
+    const receive = http.get(id);
+    if (!receive) return false;
+    receive(status, text, last);
+    return true;
+  };
   function privateHttp(request, signal) {
     const { url, body } = privateHttpRequest(request, window.location.origin);
     return new Promise((resolve, reject) => {

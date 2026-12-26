@@ -1,17 +1,35 @@
 import { createCloudLink } from './cloud-link.mjs';
+import { winSummary } from '../../shared/plugins/appearances/battle.js';
 
 const appearances = new Set(['background', 'bubble', 'cards', 'primary', 'secondary']);
 const cardTypes = new Set([2, 3]);
+const NOTICE_MS = 8000;
 
 export function mountOverlayHost(window, settings, services, ball, updater, call) {
   let connected = false;
-  let recordsVisible = false;
+  let recordsVisible = false, compactReady = false, collapsed = true;
+  let stopLedger, details, walletKey, summaryRows, summary;
+  function resetDetails() {
+    stopLedger?.();
+    stopLedger = details = walletKey = undefined;
+  }
   let openPending = Boolean(window.__sgsol4399OpenRequested);
   let previous;
-  let notice = '';
+  // A failed action is reported briefly. A module that failed to start stays reported.
+  let notice = '', fault = '', noticeTimer;
   let updateStatus = '';
   let timer;
   const send = message => call('deliverToolboxUi', JSON.stringify(message));
+  function clearNotice() {
+    if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+    noticeTimer = undefined;
+    notice = '';
+  }
+  function showNotice(message) {
+    clearNotice();
+    notice = message;
+    noticeTimer = window.setTimeout(() => { clearNotice(); publish(); }, NOTICE_MS);
+  }
   function recording(service, method, account) {
     if (!account || account !== services.cloud?.account().id || !services[service])
       throw new Error('当前账号已变更或记录模块尚未就绪');
@@ -26,36 +44,53 @@ export function mountOverlayHost(window, settings, services, ball, updater, call
     if (!connected) return;
     try {
       const { rewards, legacyCards, appearance, ledger, matches, cloud } = services;
-      const wallet = ledger?.summary();
-      const history = matches?.view();
-      const reward = rewards?.snapshot();
+      const compact = compactReady && collapsed;
+      const options = settings.snapshot();
+      const preview = compact && options.orbPreview;
+      const wallet = compact ? preview && ledger?.preview() : ledger?.summary({ compact: true });
+      const history = !compact || preview ? matches?.view() : undefined;
+      const reward = !compact && rewards?.snapshot();
       const state = {
-        type: 'state', notice, updateStatus: updateStatus || updater.source(),
+        type: 'state', notice: notice || fault, compact, updateStatus: compact ? undefined : updateStatus || updater.source(),
         cloudAccount: cloud?.account(), cloudLedger: Boolean(ledger), cloudMatches: Boolean(matches),
-        pokerCloud: services.pokerCloud?.snapshot(),
-        settings: { ...settings.snapshot(), hide4399Orb: ball.enabled() }, ballStatus: ball.status(),
-        rewards: reward && { accountReady: reward.accountReady, config: reward.config, status: reward.status, sourceError: reward.sourceError },
-        legacyCards: legacyCards?.snapshot(), appearance: appearance?.snapshot(),
-        ledger: wallet && { ...wallet, items: wallet.items.map(({ ID, name, count }) => ({ ID, name, count })) },
-        ledgerDetails: recordsVisible ? ledger?.view() : undefined,
+        pokerCloud: compact ? undefined : services.pokerCloud?.snapshot(),
+        pokerLive: compact ? services.pokerCloud?.snapshot()?.automatic === true : undefined,
+        settings: { ...options, hide4399Orb: compact && previous ? previous.hidden : ball.enabled() },
+        ballStatus: compact ? undefined : ball.status(),
+        rewards: reward ? { accountReady: reward.accountReady, config: reward.config, status: reward.status, sourceError: reward.sourceError } : undefined,
+        legacyCards: compact ? undefined : legacyCards?.snapshot(), appearance: compact ? undefined : appearance?.snapshot(),
+        ledger: wallet || undefined,
         matches: history && { who: history.who, error: history.error, loading: history.loading,
           contributionAvailable: matches.contributionAvailable?.() },
       };
+      // Hydration walks every ledger record. Invalidate on data notifications or a wallet change.
+      if (recordsVisible && ledger) {
+        stopLedger ??= ledger.subscribe(() => { details = undefined; });
+        const next = JSON.stringify(wallet);
+        if (!details || walletKey !== next || ledger.detailsChanged?.()) { details = ledger.view(); walletKey = next; }
+      }
       const key = JSON.stringify(state);
       // The match controller replaces its lists and name index when they change.
       const rows = history?.matches;
       const records = recordsVisible ? history?.records : undefined;
       const names = recordsVisible ? history?.names : undefined;
       if (previous?.key === key && previous.rows === rows && previous.records === records
-          && previous.names === names && previous.recordsVisible === recordsVisible) return;
-      if (state.matches) {
+          && previous.names === names && previous.details === details && previous.recordsVisible === recordsVisible) return;
+      state.ledgerDetails = details;
+      if (state.matches && compactReady && !recordsVisible) {
+        if (summaryRows !== rows) { summaryRows = rows; summary = winSummary(rows); }
+        state.matches.summary = summary;
+        state.matches.matches = [];
+        state.matches.records = [];
+        state.matches.names = {};
+      } else if (state.matches) {
         state.matches.records = records ?? [];
         state.matches.names = names ?? {};
         state.matches.matches = recordsVisible ? rows : rows.map(({ result }) => ({ result }));
       }
       const snapshot = JSON.stringify(state);
       if (snapshot !== previous?.snapshot) call('deliverToolboxUi', snapshot);
-      previous = { key, rows, records, names, recordsVisible, snapshot };
+      previous = { key, rows, records, names, details, recordsVisible, snapshot, hidden: state.settings.hide4399Orb };
     } catch (error) {
       window.console.warn('[4399 Toolbox] Cannot refresh interface', String(error));
     }
@@ -73,16 +108,32 @@ export function mountOverlayHost(window, settings, services, ball, updater, call
       const { type, key, value, mode, category } = packet;
       const { rewards, legacyCards, appearance } = services;
       switch (type) {
+        case 'disconnected':
+          connected = recordsVisible = compactReady = false;
+          previous = undefined;
+          window.clearInterval(timer);
+          timer = undefined;
+          resetDetails();
+          link.reset();
+          services.cloud?.update();
+          return;
         case 'ready':
           link.reset();
           services.cloud?.update();
           connected = true;
           previous = undefined;
+          resetDetails();
+          compactReady = key === 'preview-v1';
+          collapsed = true;
           recordsVisible = false;
           if (!timer) timer = window.setInterval(publish, 800);
           if (openPending) { openPending = false; open(); }
           break;
-        case 'view': recordsVisible = mode === 'panel' && category === 'records'; break;
+        case 'view':
+          collapsed = mode === 'collapsed';
+          recordsVisible = mode === 'panel' && category === 'records';
+          if (!recordsVisible) resetDetails();
+          break;
         case 'setting':
           if (key !== 'hide4399Orb') settings.set(key, value);
           else if (typeof value === 'boolean') ball.set(value);
@@ -102,9 +153,10 @@ export function mountOverlayHost(window, settings, services, ball, updater, call
         case 'cloudState': services.cloud?.update(packet.state, packet.detail); return;
         default: return;
       }
+      if (type !== 'view') clearNotice();
       publish();
     } catch (error) {
-      notice = error?.message || '操作失败';
+      showNotice(error?.message || '操作失败');
       publish();
     }
   }
@@ -117,9 +169,12 @@ export function mountOverlayHost(window, settings, services, ball, updater, call
   return {
     open,
     close() { if (connected) send({ type: 'close' }); },
-    status(message) { notice = message; publish(); },
-    updateServices(next) { services = next; services.cloud?.connect(link); publish(); },
+    status(message) { fault = message; publish(); },
+    updateServices(next) { resetDetails(); services = next; services.cloud?.connect(link); publish(); },
     dispose() {
+      connected = false;
+      clearNotice();
+      resetDetails();
       stopSettings();
       link.reset();
       updater.dispose();

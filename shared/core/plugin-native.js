@@ -7,10 +7,10 @@ const achievementsByGame = new WeakMap();
 
 export function readNativeAccount(ctx) {
   const login = manager(ctx, 'LoginManager', 'error', m => 'IsOnLine' in m || 'IsAccountLoggingOut' in m);
-  const online = read(() => login.IsOnLine);
-  if (read(() => login.IsAccountLoggingOut) === true || online === false) return { id: '', nickname: '' };
+  const online = read(() => login?.IsOnLine);
+  if (read(() => login?.IsAccountLoggingOut) === true || online === false) return { id: '', nickname: '' };
   const self = read(() => ctx.game.getSelf());
-  const id = read(() => self.ClientId) ?? read(() => self.clientId);
+  const id = read(() => self?.ClientId) ?? read(() => self?.clientId);
   const selfId = /^(?:[1-9]\d*)$/.test(String(id)) ? String(id) : '';
   const nickname = selfId ? String(read(() => self.NickName) || read(() => self.Nickname) || read(() => self.nickname) || '') : '';
   if (selfId && nickname) return { id: selfId, nickname };
@@ -24,7 +24,7 @@ function manager(ctx, name, event, guard) {
   const type = read(() => ctx.game.getClass(name));
   const valid = value => value && read(() => value.destroyed) !== true && read(() => guard(value));
   if (valid(type)) return type;
-  for (const key of ['instance', '_instance', 'Instance', 's_instance']) {
+  if (type) for (const key of ['instance', '_instance', 'Instance', 's_instance']) {
     const descriptor = read(() => Object.getOwnPropertyDescriptor(type, key));
     if (descriptor && 'value' in descriptor && valid(descriptor.value)) return descriptor.value;
   }
@@ -68,7 +68,7 @@ function observeNative(ctx, project, consume, gap = () => {}, { scope = ctx.scop
     if (bound) { queue = []; gap({ reason: 'rebind' }); }
     if (observation.closed) return;
     bound = proxy;
-    if (typeof read(() => proxy.on) !== 'function' || typeof read(() => proxy.off) !== 'function') return;
+    if (typeof read(() => proxy?.on) !== 'function' || typeof read(() => proxy?.off) !== 'function') return;
     for (const type of Object.keys(project)) {
       const handler = packet => enqueue(type, packet, proxy);
       proxy.on(type, caller, handler);

@@ -303,6 +303,13 @@ public final class ToolboxBridge {
         });
     }
 
+    static void rendererGone(ToolboxUi sender, Activity activity) {
+        boolean current = attachedUi.get() == sender;
+        if (current) receiveUiMessage(sender, "{\"type\":\"disconnected\"}");
+        sender.destroyUi();
+        if (current) uiFailed(activity, "工具箱界面已退出，请点入口重试");
+    }
+
     static void uiFailed(Activity activity, String status) {
         attachedUi.clear();
         setPanelReady(false);
@@ -327,8 +334,16 @@ public final class ToolboxBridge {
         try {
             Activity activity = currentActivity();
             if (activity == null || !"h5.sgs.platform.MainActivity".equals(activity.getClass().getName())) return false;
-            activity.getClass().getMethod("selectFiles").invoke(activity);
-            return true;
+            java.lang.reflect.Method picker = activity.getClass().getMethod("selectFiles");
+            return MAIN.post(() -> {
+                try {
+                    if (StartupUpdates.granted() && currentActivity() == activity && !activity.isFinishing())
+                        picker.invoke(activity);
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    Log.w("SgsToolbox4399", "Cannot open script picker", error);
+                    android.widget.Toast.makeText(activity, "无法打开文件选择器", android.widget.Toast.LENGTH_SHORT).show();
+                }
+            });
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.w("SgsToolbox4399", "Cannot open script picker", error);
             return false;
@@ -445,8 +460,34 @@ public final class ToolboxBridge {
         return ledger;
     }
 
+    public static boolean supportsLedgerPages() { return true; }
+
+    // Keyset paging avoids both OFFSET scans and a single unbounded synchronous JS call.
+    // rowid advances on REPLACE; the controller merges concurrent writes by record id.
+    public static synchronized String ledgerPage(String account, String after) {
+        if (!StartupUpdates.granted() || !available() || account == null || account.isEmpty()) return null;
+        try (Cursor rows = ledger().query("records", new String[]{"rowid", "row_json"}, "account=? AND rowid>?",
+                new String[]{account, after}, null, null, "rowid", "129")) {
+            StringBuilder json = new StringBuilder("[");
+            long last = 0;
+            boolean more = false;
+            int count = 0;
+            while (rows.moveToNext()) {
+                if (count == 128 || json.length() >= 65536) { more = true; break; }
+                last = rows.getLong(0);
+                json.append(rows.getString(1)).append(',');
+                count++;
+            }
+            // The final element is the continuation token, not a ledger record.
+            return json.append('"').append(more ? Long.toString(last) : "").append("\"]").toString();
+        } catch (RuntimeException error) {
+            Log.w("SgsToolbox4399", "Ledger page read failed", error);
+            return null;
+        }
+    }
+
     public static synchronized String ledgerList(String account) {
-        if (!StartupUpdates.granted() || !available() || account.isEmpty()) return null;
+        if (!StartupUpdates.granted() || !available() || account == null || account.isEmpty()) return null;
         try (Cursor rows = ledger().query("records", new String[]{"row_json"}, "account=?",
                 new String[]{account}, null, null, "rowid")) {
             StringBuilder json = new StringBuilder("[");

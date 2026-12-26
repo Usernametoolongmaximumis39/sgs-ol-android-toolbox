@@ -475,9 +475,15 @@ export function createExtendedEffects(ctx, api) {
       invoke(self === view && enabled('version') && HALL_AD_BADGES.includes(args[0])
         ? [args[0], false, ...args.slice(2)] : args));
   }
+  let simpleDiscovery = false;
   function inspect(target) {
     if (!alive(target) || inspected.has(target) || inspected.size >= 2048) return;
     inspected.add(target);
+    if (simpleDiscovery) {
+      const name = read(() => target.WindowName || target.windowName || target.name || target.constructor?.name);
+      if (name === 'AdPushWindow') windowAdapter(target, name, true);
+      return;
+    }
     // Only named client surfaces are inspected; never invoke singleton factories.
     if (enabled('package')) maskRecruitEffect(target);
     if (enabled('banner')) {
@@ -567,15 +573,18 @@ export function createExtendedEffects(ctx, api) {
       || read(() => target.constructor.name);
     windowAdapter(target, name, true);
   }
-  function refresh(scene) {
-    inspected = new Set(); blessManagers.clear(); inspect(scene);
+  function refresh(scene, simple = false) {
+    simpleDiscovery = simple;
+    inspected = new Set(); blessManagers.clear();
+    if (simple && !enabled('ad')) return;
+    inspect(scene);
     for (const node of probNodes) {
       if (!alive(node)) { probNodes.delete(node); probStates.delete(node); }
       else hideProb(node);
     }
-    for (const name of [...Object.keys(WINDOWS), ...PROB_WINDOWS, ...RECRUIT_VIEWS, 'RogueComChangeWindow', 'TianShuWindow', 'ModeScene']) {
+    for (const name of simple ? ['AdPushWindow'] : [...Object.keys(WINDOWS), ...PROB_WINDOWS, ...RECRUIT_VIEWS, 'RogueComChangeWindow', 'TianShuWindow', 'ModeScene']) {
       const type = read(() => ctx.game.getClass(name));
-      const proto = read(() => type.prototype);
+      const proto = read(() => type?.prototype);
       if (proto) { windowAdapter(proto, name); if (name === 'ModeScene') inspect(proto); }
     }
     for (const name of ['TaskRedDotManager', 'ChatManager', 'RoomControler', 'WindowManager', 'WelfareManger', 'BlessManager']) {
@@ -587,7 +596,7 @@ export function createExtendedEffects(ctx, api) {
         const descriptor = read(() => Object.getOwnPropertyDescriptor(type, key));
         if (descriptor && 'value' in descriptor) inspect(descriptor.value);
       }
-      const managers = read(() => type.managerList) || read(() => type.constructor.managerList);
+      const managers = read(() => type?.managerList) || read(() => type?.constructor?.managerList);
       if (Array.isArray(managers)) managers.slice(0, 256).forEach(inspect);
     }
     const proxy = read(() => ctx.game.getServerProxy());
@@ -603,7 +612,7 @@ export function createExtendedEffects(ctx, api) {
       });
     }
     if (enabled('version')) inspectHallAdManagers(proxy);
-    for (const managers of [read(() => proxy.constructor.managerList), read(() => scene.ged.constructor.managerList)]) {
+    for (const managers of [read(() => proxy?.constructor?.managerList), read(() => scene?.ged?.constructor?.managerList)]) {
       if (Array.isArray(managers)) managers.slice(0, 256).forEach(inspect);
     }
   }

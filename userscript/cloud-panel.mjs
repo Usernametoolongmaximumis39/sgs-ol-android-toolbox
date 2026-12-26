@@ -43,7 +43,7 @@ async function decodeImage(window, file) {
   } finally { image.close(); }
 }
 
-export function mountCloud(window, element, pane, cloud, { ledger, matches } = {}) {
+export function mountCloud(window, element, pane, cloud, { ledger, matches, onCamera } = {}) {
   const { document, navigator } = window;
   const android = /Android/i.test(navigator.userAgent);
   const section = element('section', 'section-block record-section sync-section');
@@ -111,17 +111,28 @@ export function mountCloud(window, element, pane, cloud, { ledger, matches } = {
   video.autoplay = true;
   video.setAttribute('aria-label', '扫码相机预览');
   camera.append(video, element('div', 'sync-finder'));
+  const detach = element('div', 'sync-confirm');
+  detach.setAttribute('role', 'alertdialog');
+  detach.setAttribute('aria-label', '确认解除私有绑定');
+  const detachActions = element('div', 'sync-actions');
+  const confirmDetach = element('button', 'sync-secondary is-danger', '确认解除');
+  const cancelDetach = element('button', 'sync-secondary', '取消');
+  confirmDetach.type = cancelDetach.type = 'button';
+  detachActions.append(confirmDetach, cancelDetach);
+  detach.append(element('p', 'sync-message', '解除后，本机将停止同步此私有服务器上的所有已绑定账号。'), detachActions);
+  detach.hidden = true;
   const { managed, backup } = cloud ?? {};
-  section.append(heading, address, hint, transfers, actions, imageInput, recoveryOutput, camera, join);
+  section.append(heading, address, hint, transfers, actions, imageInput, recoveryOutput, camera, join, detach);
   const windows = (navigator.userAgentData?.platform || navigator.platform || '').startsWith('Win');
   const manual = mountManualBinding(element, section, managed, { run, bind: bindAccount, windows });
   manualButton.setAttribute('aria-controls', 'remake-manual-binding');
   rebind.setAttribute('aria-controls', 'remake-manual-binding');
   section.append(message);
   pane.append(section);
-  let active = false, cameraSession = null, operation = false, account = '', info = '', issue = false, joinCode = '', timer, disposed = false;
+  let activation = 0, active = false, cameraSession = null, operation = false, account = '', info = '', issue = false, joinCode = '', timer, disposed = false;
   let imageSelection = null;
   let passVisible = false, manualView = '';
+  let detaching = false, stage = '';
   let transferring;
 
   function notice(text = '', error = false) { info = text; issue = error; render(); }
@@ -134,8 +145,20 @@ export function mountCloud(window, element, pane, cloud, { ledger, matches } = {
     recoveryOutput.hidden = true;
   }
 
+  let lastPoll;
+  function poll() {
+    if (!active || disposed || document.hidden) return;
+    const status = managed?.status();
+    const fields = [status?.accountId, status?.origin, status?.connected, status?.signedIn, status?.public,
+      status?.privateInstallation, status?.joinError, passVisible && status?.password, backup?.busy, backup?.error,
+      backup?.canUpload?.(account), available(ledger), available(matches)];
+    if (lastPoll && fields.every((value, index) => value === lastPoll[index])) return;
+    render();
+    lastPoll = fields;
+  }
   function render() {
     if (disposed) return;
+    lastPoll = undefined;
     const status = managed?.status();
     if ((status?.accountId ?? '') !== account) {
       stopCamera();
@@ -144,44 +167,62 @@ export function mountCloud(window, element, pane, cloud, { ledger, matches } = {
       info = '';
       issue = false;
       joinCode = pass.value = '';
+      detaching = false;
       clearManual();
       clearReadouts();
     }
+    if (!status?.connected || !status.privateInstallation) detaching = false;
+    // Show one step at a time. A phone sheet has no room for the whole flow.
+    const manualVisible = status?.signedIn && (manualView === 'manual' && !status.connected
+      || manualView === 'rebind' && status.connected && !status.public);
+    const next = cameraSession ? 'camera' : joinCode && !status?.connected ? 'join' : detaching ? 'detach'
+      : manualVisible ? 'manual' : 'home';
+    if (stage !== next) {
+      if ((stage === 'camera') !== (next === 'camera')) onCamera?.(next === 'camera');
+      stage = section.dataset.stage = next;
+    }
+    const home = stage === 'home';
     state.textContent = !managed ? '暂不可用' : status.connected ? '已绑定' : !status.signedIn ? '等待登录' : '未绑定';
     state.classList.toggle('is-connected', Boolean(status?.connected));
     accountLabel.textContent = account ? `账号 ${account}` : '';
     accountLabel.hidden = !account;
     address.textContent = status?.origin || '';
-    address.hidden = !status?.origin;
+    address.hidden = !status?.origin || !home;
+    hint.hidden = !home;
+    heading.hidden = stage === 'camera';
+    detach.hidden = stage !== 'detach';
+    confirmDetach.disabled = cancelDetach.disabled = operation;
     hint.textContent = !managed ? '请在官方重制版游戏页使用云同步。' : status.connected ? '自动同步账本与已核实战绩。'
       : !status.signedIn ? '登录游戏后可绑定同步服务器。' : '可用相机或二维码图片绑定，也可使用地址或凭据手动绑定。';
-    transfers.hidden = !status?.connected;
+    transfers.hidden = !status?.connected || !home;
     download.disabled = operation || Boolean(backup?.busy);
     upload.disabled = download.disabled || !(backup?.canUpload?.(account) && (available(ledger) || available(matches)));
     upload.title = upload.disabled && !download.disabled ? '需要先完成首次云端下载，且本机有可用的记录模块' : '';
-    scan.hidden = manualButton.hidden = Boolean(status?.connected || cameraSession || joinCode);
-    pickImage.hidden = Boolean(status?.connected);
+    scan.hidden = Boolean(status?.connected) || !home;
+    manualButton.hidden = Boolean(status?.connected) || !home && stage !== 'manual';
+    manualButton.textContent = stage === 'manual' ? '‹ 返回' : '手动绑定';
+    pickImage.hidden = Boolean(status?.connected) || !home && stage !== 'camera';
     const readingImage = Boolean(imageSelection?.reading);
     scan.disabled = pickImage.disabled = manualButton.disabled = operation || readingImage || !status?.signedIn;
     manualButton.setAttribute('aria-expanded', String(manualView === 'manual'));
     close.hidden = !cameraSession;
-    disconnect.hidden = !status?.connected;
+    disconnect.hidden = !status?.connected || !home;
     disconnect.disabled = operation;
     disconnect.textContent = status?.privateInstallation ? '解除本机私有绑定' : '断开同步';
-    rebind.hidden = !status?.connected || status.public;
+    rebind.hidden = !status?.connected || status.public || !home && stage !== 'manual';
     rebind.disabled = operation;
+    rebind.textContent = stage === 'manual' ? '‹ 返回' : '使用主账号凭据重新绑定';
     rebind.setAttribute('aria-expanded', String(manualView === 'rebind'));
-    reveal.hidden = !status?.public;
-    copyRecovery.hidden = !status?.public;
+    reveal.hidden = !status?.public || !home;
+    copyRecovery.hidden = !status?.public || !home;
     copyRecovery.disabled = operation;
     reveal.textContent = passVisible ? '隐藏六位查看码' : '显示六位查看码';
-    syncPass.hidden = !status?.public || !passVisible;
+    syncPass.hidden = !status?.public || !passVisible || !home;
     syncPass.value = syncPass.hidden ? '' : status.password;
-    join.hidden = !joinCode || Boolean(status?.connected);
+    actions.hidden = [...actions.children].every(control => control.hidden);
+    join.hidden = stage !== 'join';
     submit.disabled = rescan.disabled = pass.disabled = operation || readingImage;
-    const manualVisible = status?.signedIn && !cameraSession && !joinCode &&
-      (manualView === 'manual' && !status.connected || manualView === 'rebind' && status.connected && !status.public);
-    manual.render(manualVisible ? manualView : '', operation);
+    manual.render(stage === 'manual' ? manualView : '', operation);
     const error = issue || !info && Boolean(status?.connected ? backup.error : status?.joinError);
     const text = info || (status?.connected ? (backup.error || (backup.busy ? '正在同步云端记录…' : '')) : status?.joinError) || '';
     if (message.textContent !== text) message.textContent = text;
@@ -229,7 +270,9 @@ export function mountCloud(window, element, pane, cloud, { ledger, matches } = {
 
   function bindScan(code, password) {
     stopCamera();
+    const expected = activation;
     return bindAccount(() => managed.bindQr(code, password), error => {
+      if (!active || activation !== expected) return;
       if (error.canJoinFromScan) joinCode = code;
       if (['scan_expired', 'scan_used'].includes(error.code)) joinCode = pass.value = '';
     }, password === undefined ? '已识别二维码，正在绑定…' : '正在验证六位查看码…');
@@ -331,7 +374,15 @@ export function mountCloud(window, element, pane, cloud, { ledger, matches } = {
 
   function disconnectSync() {
     const { privateInstallation } = managed.status();
-    if (privateInstallation && !window.confirm('解除后，本机将停止同步此私有服务器上的所有已绑定账号。继续？')) return;
+    if (privateInstallation && !detaching) {
+      detaching = true;
+      clearReadouts();
+      clearManual();
+      notice();
+      cancelDetach.focus();
+      return;
+    }
+    detaching = false;
     clearReadouts();
     clearManual();
     return run(privateInstallation ? async () => { await managed.detachPrivate(); return true; } : managed.disconnect,
@@ -403,6 +454,8 @@ export function mountCloud(window, element, pane, cloud, { ledger, matches } = {
   rescan.addEventListener('click', () => { joinCode = pass.value = ''; notice(); void openCamera(); });
   close.addEventListener('click', () => { stopCamera(); notice(); scan.focus(); });
   disconnect.addEventListener('click', () => void disconnectSync());
+  confirmDetach.addEventListener('click', () => { if (detaching) void disconnectSync(); });
+  cancelDetach.addEventListener('click', () => { detaching = false; render(); disconnect.focus(); });
   upload.addEventListener('click', () => void transfer('upload'));
   download.addEventListener('click', () => void transfer('download'));
   const visibility = () => { if (document.hidden && cameraSession) { stopCamera(); notice(); } };
@@ -418,16 +471,29 @@ export function mountCloud(window, element, pane, cloud, { ledger, matches } = {
       return { account: status.accountId, text: status.connected
         ? currentTransfer || (backup.busy ? '同步中' : failed ? '异常' : '已绑定') : '' };
     },
+    // Returns false when there is no inner step left, so the caller can close the sheet.
+    back() {
+      if (operation || stage === 'home') return false;
+      if (cameraSession) stopCamera();
+      joinCode = pass.value = '';
+      detaching = false;
+      clearManual();
+      notice();
+      return true;
+    },
     setActive(value) {
       if (active === value) return;
+      activation++;
       active = value;
-      if (value) { render(); timer = window.setInterval(render, 500); }
+      if (value) { render(); timer = window.setInterval(poll, 500); }
       else {
         window.clearInterval(timer);
+        joinCode = pass.value = '';
         const readingImage = imageSelection?.reading;
         imageSelection = null;
         clearReadouts();
         clearManual();
+        detaching = false;
         if (cameraSession || readingImage) { stopCamera(); notice(); }
         else render();
       }

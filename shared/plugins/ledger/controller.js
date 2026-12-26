@@ -41,7 +41,7 @@ export function createController(ctx, options = {}) {
       ledgerSync?.requestLogin();
     }
   }
-  const notify = () => { if (ctx.scope.signal.aborted) return; ctx.reportError?.(error || configError); for (const fn of [...listeners]) fn(); };
+  const notify = () => { if (ctx.scope.signal.aborted) return; ctx.reportError?.(error || configError || watch?.saveError || ''); for (const fn of [...listeners]) fn(); };
   const fail = e => { if (ctx.scope.signal.aborted) return; error = String(e?.stack || e); notify(); };
   const store = options.store || openLedgerStore(ctx.window, ctx.scope, fail, database);
   const transport = !recordOnly && typeof ctx.devLedgerSync?.available === 'function' ? ctx.devLedgerSync : null;
@@ -49,6 +49,13 @@ export function createController(ctx, options = {}) {
   const ledgerSync = transport && createLedgerSync(ctx, () => native.account().id, notify, syncCache);
   const bindingKey = id => transport?.cacheKey?.(id);
   let ledgerBinding, bindingCache;
+  function accountFailure() {
+    const expected = generation, id = who.id, key = bindingKey(id);
+    return reason => {
+      if (!ctx.scope.signal.aborted && generation === expected && who.id === id &&
+          native.account().id === id && bindingKey(id) === key) fail(reason);
+    };
+  }
   function checkSyncBinding() {
     const key = bindingKey(who.id);
     if (key === ledgerBinding) return;
@@ -57,7 +64,7 @@ export function createController(ctx, options = {}) {
     ledgerSync?.reset();
     if (!key || !ledgerSync) return;
     for (const row of records) ledgerSync.queue(row, true);
-    if (transport.readHistory) void ledgerSync.readCloud(who.id)?.catch(fail);
+    if (transport.readHistory) void ledgerSync.readCloud(who.id)?.catch(accountFailure());
     if (!syncCache) return;
     const lookup = bindingCache = syncCache.get(key);
     void lookup.then(cached => {
@@ -71,7 +78,7 @@ export function createController(ctx, options = {}) {
   }
   function persist(row) {
     ledgerSync?.queue(row);
-    store.put(structuredClone(row)).catch(fail);
+    store.put(structuredClone(row)).catch(accountFailure());
   }
   function add(data) {
     if (!who.id || ctx.scope.signal.aborted) return null;
@@ -107,8 +114,10 @@ export function createController(ctx, options = {}) {
       watch.alerts = watch.alerts.filter(message => !message.startsWith('如意结'));
     }
     const knots = native.knots(qifu), rows = visibleItems(knots), now = Date.now();
+    const readCount = inventoryReady && native.countReader(), counts = new Map();
     for (const row of rows) {
-      const id = Number(row.ID), count = id === YUANBAO ? currencyReady ? native.yuanbao() : null : inventoryReady ? native.count(id) : null;
+      const id = Number(row.ID), count = id === YUANBAO ? currencyReady ? native.yuanbao() : null : inventoryReady ? readCount(id) : null;
+      counts.set(id, count);
       if (!Number.isSafeInteger(count) || count < 0) continue;
       if (!(id in watch.changes)) {
         const old = watch.previous[id];
@@ -116,16 +125,21 @@ export function createController(ctx, options = {}) {
       }
       const expiresAt = knots.expires.get(id);
       if (watch.latest[id]?.count !== count || now - (watch.latest[id]?.at || 0) >= 30000 || id === YUANBAO && watch.latest[id]?.basis !== 'all-yuanbao'
-        || watch.latest[id]?.expiresAt !== expiresAt) watch.latest[id] = { count, at: now, ...(id === YUANBAO ? { basis: 'all-yuanbao' } : {}), ...(expiresAt ? { expiresAt } : {}) };
+        || watch.latest[id]?.expiresAt !== expiresAt) {
+        watch.latest[id] = { count, at: now, ...(id === YUANBAO ? { basis: 'all-yuanbao' } : {}), ...(expiresAt ? { expiresAt } : {}) };
+        watch.dirty = true;
+      }
     }
     const jade = watch.changes[JADE_SEAL], shards = watch.changes[JADE_SHARDS];
     const combined = jade && shards ? { previous: (jade.previous * 10 + shards.previous) / 10, count: (jade.count * 10 + shards.count) / 10, delta: (jade.delta * 10 + shards.delta) / 10, at: Math.min(jade.at || 0, shards.at || 0) } : null;
     watch.combined = combined;
     for (const row of rows) {
       const id = Number(row.ID); if (!canAlert(id, row.name)) continue;
-      const change = id === JADE_SEAL ? combined : watch.changes[id], limit = threshold(id);
+      const change = id === JADE_SEAL ? combined : watch.changes[id];
       const fresh = change && Number.isFinite(change.at) && now >= change.at && now - change.at <= 7 * 86400000;
-      if (fresh && Number.isFinite(limit) && limit > 0 && -change.delta >= limit && !watch.warned[id]) {
+      if (!fresh || !(change.delta < 0) || watch.warned[id]) continue;
+      const limit = threshold(id);
+      if (Number.isFinite(limit) && limit > 0 && -change.delta >= limit) {
         watch.warned[id] = true;
         const message = (id === JADE_SEAL ? '玉玺合计（含碎片折算）' : row.name) + '较上次在线减少 ' + (-change.delta) + '，上次 ' + change.previous + ' → 本次 ' + change.count + '，已达到阈值 ' + limit + '，请立即检查账号与物品使用情况。';
         watch.pendingAlerts.push(message);
@@ -136,10 +150,19 @@ export function createController(ctx, options = {}) {
       if (status === 'unbound' || status === 'failed') showAlerts(watch.pendingAlerts.length, status);
     }
     for (const id of Object.keys(watch.latest)) {
-      if (isOtherJadeSeal(id, defs.get(Number(id))?.name)) delete watch.latest[id];
+      if (isOtherJadeSeal(id, defs.get(Number(id))?.name)) { delete watch.latest[id]; watch.dirty = true; }
     }
-    const serialized = JSON.stringify(watch.latest);
-    if (watch.serialized !== serialized) { ctx.settings.set('balance:' + who.id, watch.latest); watch.serialized = serialized; }
+    if (watch.dirty && now >= (watch.retryAt || 0)) {
+      try {
+        ctx.settings.set('balance:' + who.id, watch.latest);
+        watch.dirty = false;
+        watch.saveError = '';
+      } catch {
+        watch.retryAt = now + 30000;
+        watch.saveError = '余额未能保存，请检查本机存储空间，稍后自动重试';
+      }
+    }
+    return { knots, rows, counts };
   }
   function seed() {
     if (!inventoryReady) { instances.clear(); return; }
@@ -151,6 +174,7 @@ export function createController(ctx, options = {}) {
     if (next.id === who.id) { who = next; return; }
     ledgerSync?.reset();
     bindingCache = null;
+    unresolvedNames.clear();
     who = next; watch = null; records = []; instances.clear(); waiting.length = rewards.length = 0; reconcile.reset(); loading = false; error = ''; generation++;
     ledgerBinding = bindingKey(who.id);
     if (!who.id) { session = null; runtime.account = ''; runtime.session = null; notify(); return; }
@@ -163,7 +187,8 @@ export function createController(ctx, options = {}) {
     lastAccount = who.id;
     if (runtime.account === who.id && runtime.session) session = runtime.session; else newSession();
     seed(); const expected = generation, id = who.id, cacheKey = bindingKey(id); loading = true;
-    Promise.allSettled([store.list(id), cacheKey ? syncCache?.get(cacheKey) : undefined]).then(([saved, cached]) => {
+    const current = () => !ctx.scope.signal.aborted && generation === expected;
+    Promise.allSettled([store.list(id, current), cacheKey ? syncCache?.get(cacheKey) : undefined]).then(([saved, cached]) => {
       if (ctx.scope.signal.aborted || generation !== expected) return;
       const merged = new Map((saved.value || []).map(r => [r.id, r])); for (const r of records) merged.set(r.id, r);
       records = [...merged.values()].sort((a, b) => a.at - b.at); loading = false;
@@ -187,7 +212,12 @@ export function createController(ctx, options = {}) {
     items = tracked.filter(i => i.delta && (source === 'DbsCUpdatauserYaunbaoNtf' || i.id !== YUANBAO));
     const id = uid(ctx.window), at = Date.now(), result = source === 'DbsCUpdatauserYaunbaoNtf' ? { items, changes: [] } : reconcile.accept(stream, items, at, id);
     for (const correction of result.changes) {
-      const row = records.find(r => r.id === correction.recordId); if (!row) continue;
+      // Corrections match recent notifications, not the oldest entries in the archive.
+      let row;
+      for (let i = records.length - 1; i >= 0; i--) {
+        if (records[i].id === correction.recordId) { row = records[i]; break; }
+      }
+      if (!row) continue;
       let left = correction.delta;
       for (const item of row.items) if (item.id === correction.id && Math.sign(item.delta) === Math.sign(left)) {
         const amount = Math.sign(left) * Math.min(Math.abs(item.delta), Math.abs(left)); item.delta -= amount; left -= amount;
@@ -254,7 +284,9 @@ export function createController(ctx, options = {}) {
   }
   const native = createNative(ctx, accept, () => gap());
   let cachedGoods;
+  const unresolvedNames = new Set();
   function readCachedGoods() {
+    const previousGoods = cachedGoods, previousPrayer = prayer, previousQifu = qifu;
     const goods = read(() => ctx.game.getConfigData('sys_gs_dbs_fs_goodsbaseinfo'));
     if (goods && goods !== cachedGoods) {
       setGoods(goods);
@@ -262,6 +294,7 @@ export function createController(ctx, options = {}) {
     }
     prayer ||= read(() => ctx.game.getConfigData('ff_tiangong'));
     qifu ||= read(() => ctx.game.getConfigData('ff_qifu_new'));
+    if (previousGoods !== cachedGoods || previousPrayer !== prayer || previousQifu !== qifu) notify();
   }
   readCachedGoods();
   let metrics = '';
@@ -300,8 +333,9 @@ export function createController(ctx, options = {}) {
     sync();
     if (recordOnly || refreshCachedConfig) readCachedGoods();
     if (recordOnly) return;
-    checkAssets(); const knots = native.knots(qifu), next = JSON.stringify([who.id, currencyReady, inventoryReady, native.yuanbao(), [...knots.active], knots.known,
-      visibleItems(knots).map(row => [row.ID, native.count(Number(row.ID))]), watch?.alerts]);
+    const sample = checkAssets(), knots = sample?.knots ?? native.knots(qifu);
+    const next = JSON.stringify([who.id, currencyReady, inventoryReady, [...knots.active], knots.known,
+      sample ? [...sample.counts] : [native.yuanbao(), ...visibleItems(knots).map(row => [row.ID, native.count(Number(row.ID))])], watch?.alerts]);
     if (metrics !== next) { metrics = next; notify(); }
     syncLedger();
   }, 1000);
@@ -310,7 +344,7 @@ export function createController(ctx, options = {}) {
     syncLedger();
   });
   if (transport?.readHistory) ctx.scope.listen(ctx.window, SYNC_HISTORY_UPDATED, event => {
-    if (event.detail?.includes('ledger')) void ledgerSync.readCloud(who.id)?.catch(fail);
+    if (event.detail?.includes('ledger')) void ledgerSync.readCloud(who.id)?.catch(accountFailure());
   });
   ctx.scope.add(() => { if (session) session.incomplete = true; listeners.clear(); });
   async function load(force = false) {
@@ -332,8 +366,8 @@ export function createController(ctx, options = {}) {
     }
   }
   let loadingConfig = false;
-  function balances(knots) {
-    return visibleItems(knots).map(row => ({ ...row, count: !who.id ? null : row.ID === YUANBAO
+  function balances(knots, sample) {
+    return (sample?.rows ?? visibleItems(knots)).map(row => ({ ...row, count: sample ? sample.counts.get(Number(row.ID)) : !who.id ? null : row.ID === YUANBAO
       ? currencyReady ? native.yuanbao() : null : inventoryReady ? native.count(Number(row.ID)) : null,
     syncedBalance: ledgerSync?.balance(Number(row.ID)), comparison: watch?.changes[row.ID] || null, threshold: threshold(row.ID),
     icon: native.icon(Number(row.ID), row.PicID) }));
@@ -342,6 +376,10 @@ export function createController(ctx, options = {}) {
     setThreshold(id, value) {
       if (!who.id || !canAlert(id, defs.get(Number(id))?.name) || !(id === JADE_SEAL ? Number.isSafeInteger(Math.round(value * 10)) && Math.abs(value * 10 - Math.round(value * 10)) < 1e-8 : Number.isSafeInteger(value)) || value < 0 || id === JADE_SHARDS) return false;
       ctx.settings?.set('threshold:' + who.id + ':' + id, value); checkAssets(); notify(); return true;
+    },
+    detailsChanged() {
+      for (const id of unresolvedNames) if (itemName(id)) return true;
+      return false;
     },
     getAlerts() { return watch?.alerts || noAlerts; },
     syncLedger() { sync(); checkAssets(); syncLedger(true); },
@@ -358,13 +396,25 @@ export function createController(ctx, options = {}) {
     },
     dismissAlerts() { if (watch) watch.alerts = noAlerts; notify(); },
     load, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    summary() {
-      sync(); checkAssets();
-      return { who, alerts: watch?.alerts || noAlerts, items: balances(native.knots(qifu)), loading, error: error || configError };
+    preview() {
+      sync();
+      return { who, items: [{ ID: YUANBAO, name: '元宝', count: who.id && currencyReady ? native.yuanbao() : null }] };
+    },
+    summary({ compact = false } = {}) {
+      sync();
+      const sample = checkAssets();
+      const items = compact && sample ? sample.rows.map(({ ID, name }) => ({ ID, name, count: sample.counts.get(Number(ID)) }))
+        : balances(sample?.knots ?? native.knots(qifu), sample);
+      return { who, alerts: watch?.alerts || noAlerts, items, loading, error: error || configError || watch?.saveError || '' };
     },
     view({ currentOnly = false } = {}) {
-      sync(); checkAssets(); checkSyncBinding();
-      const namedItems = items => (items || []).filter(canRecordItem).map(i => ({ ...i, name: defs.get(i.id)?.name || i.name || metadata(i.id).name }));
+      sync(); const sample = checkAssets(); checkSyncBinding();
+      unresolvedNames.clear();
+      const namedItems = items => (items || []).filter(canRecordItem).map(i => {
+        const name = itemName(i.id);
+        if (!name && getItemName && (!i.name || i.name === '物品 ' + i.id)) unresolvedNames.add(i.id);
+        return { ...i, name: name || i.name || metadata(i.id).name };
+      });
       const hydrated = [];
       for (const row of records) {
         if (currentOnly && row.session !== session?.id) continue;
@@ -380,7 +430,7 @@ export function createController(ctx, options = {}) {
         hydrated.push(record);
       }
       const current = currentOnly ? hydrated : hydrated.filter(r => r.session === session?.id);
-      const sum = totals(current), knots = native.knots(qifu);
+      const sum = totals(current), knots = sample?.knots ?? native.knots(qifu);
       if (!currentOnly && ledgerSync) {
         const localIds = new Set(records.map(row => row.id));
         for (const row of ledgerSync.events()) {
@@ -392,9 +442,9 @@ export function createController(ctx, options = {}) {
         }
       }
       return { who, session, records: hydrated, alerts: watch?.alerts || noAlerts, jadeComparison: watch?.combined || null,
-        loading, loadingConfig, error: error || configError, knotsKnown: knots.known,
+        loading, loadingConfig, error: error || configError || watch?.saveError || '', knotsKnown: knots.known,
         sync: ledgerSync ? { ...ledgerSync.view(), bound: Boolean(who.id && transport.available(who.id)) } : undefined,
-        items: balances(knots).map(row => ({ ...row, ...(sum.get(Number(row.ID)) || { income: 0, expense: 0 }) })),
+        items: balances(knots, sample).map(row => ({ ...row, ...(sum.get(Number(row.ID)) || { income: 0, expense: 0 }) })),
         prayers: prayerSummary(current), unmatched: current.filter(r => r.prayerReward && !r.linkedPrayer),
       };
     },

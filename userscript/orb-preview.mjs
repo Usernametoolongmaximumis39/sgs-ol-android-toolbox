@@ -2,11 +2,12 @@ import { winSummary } from '@toolbox/src/plugins/appearances/battle.js';
 import { createPreviewNumberFormat } from './preview-number.mjs';
 
 const rotationMs = 4000;
+export const previewCycleMs = rotationMs * 3;
 const number = createPreviewNumberFormat();
 const compact = createPreviewNumberFormat(true);
 const shortCount = count => Math.abs(count) < 10000 ? String(count) : compact.format(count);
 
-export function mountOrbPreview(window, element, orb, { ledger, matches, readSync }) {
+export function mountOrbPreview(window, element, orb, { ledger, matches, readSync, face = orb }) {
   const { document } = window;
   const preview = element('span', 'orb-preview');
   const label = element('span', 'orb-preview-label');
@@ -14,14 +15,14 @@ export function mountOrbPreview(window, element, orb, { ledger, matches, readSyn
   preview.hidden = true;
   preview.setAttribute('aria-hidden', 'true');
   preview.append(label, value);
-  orb.append(preview);
+  face.append(preview);
 
   let active = false, timer, key, owner, nextAt = 0;
   let previousMatches, matchEntry;
 
   function entries() {
     const sync = readSync();
-    const assets = ledger?.summary();
+    const assets = ledger?.preview?.() ?? ledger?.summary();
     const games = matches?.view();
     const account = sync?.account ?? (assets?.who.id || games?.who.id);
     if (owner !== account) { owner = account; key = undefined; }
@@ -31,10 +32,11 @@ export function mountOrbPreview(window, element, orb, { ledger, matches, readSyn
       const yuanbao = assets.items.find(item => item.name === '元宝' && Number.isFinite(item.count));
       if (yuanbao) items.push({ key: 'ledger', label: '元宝', text: shortCount(yuanbao.count), full: number.format(yuanbao.count) });
     }
-    if (games?.who.id === account && games.matches.length) {
-      if (previousMatches !== games.matches) {
-        previousMatches = games.matches;
-        const { played, rate } = winSummary(games.matches);
+    if (games?.who.id === account && (games.summary?.played || games.matches.length)) {
+      const source = games.summary ?? games.matches;
+      if (previousMatches !== source) {
+        previousMatches = source;
+        const { played, rate } = games.summary ?? winSummary(games.matches);
         matchEntry = rate === null
           ? { label: '对局', text: shortCount(played), full: `${number.format(played)} 局` }
           : { label: '胜率', text: `${Number((rate * 100).toFixed(1))}%` };

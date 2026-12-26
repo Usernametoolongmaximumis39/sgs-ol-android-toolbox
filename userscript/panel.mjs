@@ -1,55 +1,51 @@
-import { rewardExclusions } from '@toolbox/src/plugins/daily-rewards/exclusions.js';
 import { mountPokerCloud } from './poker-cloud/panel.mjs';
-import { controls, revealOptions } from './runtime.mjs';
+import { controls } from './runtime.mjs';
 import { mountRecords } from './records-panel.mjs';
 import { mountCloud } from './cloud-panel.mjs';
-import { mountOrbPreview } from './orb-preview.mjs';
+import { mountOrbPreview, previewCycleMs } from './orb-preview.mjs';
+import { mountDock } from './ui/dock.mjs';
+import { createSegments, createTileSwitch, mountAppearance, mountLegacyCards, mountReveals, mountRewards } from './ui/features.mjs';
+import { clamp, dockTop, keyboardInset, mergeInsets, orbBounds, orbPoint, sheetWidth, snapOrb } from './ui/geometry.mjs';
 import { createIcon } from './ui/icons.mjs';
+import { MAX_PINS, normalizePins, togglePin, transition, viewCategory } from './ui/shell-state.mjs';
 import { panelCss } from './ui/styles.mjs';
 
 const ORB_STORAGE_KEY = 'sgsol-toolbox:remake-test:orb-pos-v1';
+const PIN_STORAGE_KEY = 'sgsol-toolbox:dock-pins-v1';
 const DRAG_THRESHOLD_PX = 8;
+const HOLD_MS = 480;
 const SWIPE_THRESHOLD_PX = 12;
 const SWIPE_DISMISS_PX = 64;
-const IDLE_DELAY_MS = 2600;
-const PETAL_SIZE = 66;
-const BLOOM_RADIUS = 98;
+const IDLE_DELAY_MS = 4000;
+const DOCK_TIMEOUT_MS = 4000;
 
-const CATEGORIES = [
-  { id: 'battle', shortLabel: '牌局', title: '牌局与山河图', angleDeg: -120, icon: 'battle' },
-  { id: 'purify', shortLabel: '净化', title: '大厅净化', angleDeg: -60, icon: 'purify' },
-  { id: 'welfare', shortLabel: '福利', title: '福利与旧卡', angleDeg: 0, icon: 'welfare' },
-  { id: 'sync', shortLabel: '云同步', title: '云同步', angleDeg: 60, icon: 'sync' },
-  { id: 'records', shortLabel: '记录', title: '账本与战绩', angleDeg: 120, icon: 'records' },
-  { id: 'appearance', shortLabel: '外观', title: '本地外观', angleDeg: 180, icon: 'appearance' },
+const PAGES = [
+  { id: 'battle', label: '对局', title: '对局辅助', icon: 'battle', tabs: [['display', '显示'], ['heroes', '武将·山河']] },
+  { id: 'poker', label: '斗地主', title: '三国斗地主', icon: 'cards' },
+  { id: 'lobby', label: '大厅', title: '大厅与福利', icon: 'lobby' },
+  { id: 'appearance', label: '外观', title: '本地外观', icon: 'appearance' },
+  { id: 'mine', label: '我的', title: '我的记录与设置', icon: 'user',
+    tabs: [['ledger', '账本'], ['matches', '战绩'], ['sync', '云同步'], ['settings', '设置']] },
 ];
+// Anything else in the 牌局 group lands under 武将, so new switches stay reachable.
+const DISPLAY_KEYS = ['knownHands', 'cardSources', 'handGroups', 'deckHistory', 'skillCounts', 'handSort'];
+const POKER_KEYS = ['pokerRecorder'];
 
-const TAB_ORDER = ['battle', 'purify', 'welfare', 'appearance', 'records', 'sync'];
-
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-
-function loadOrbPosition(window) {
-  try {
-    const saved = JSON.parse(window.localStorage.getItem(ORB_STORAGE_KEY));
-    const side = saved?.side === 'left' || saved?.side === 'right' ? saved.side : 'right';
-    const yRatio = typeof saved?.yRatio === 'number' && Number.isFinite(saved.yRatio)
-      ? clamp(saved.yRatio, 0, 1)
-      : 0.24;
-    return { side, yRatio };
-  } catch {
-    return { side: 'right', yRatio: 0.24 };
-  }
+function readJson(window, key) {
+  try { return JSON.parse(window.localStorage.getItem(key)); } catch { return null; }
 }
 
-function saveOrbPosition(window, side, yRatio) {
-  try {
-    window.localStorage.setItem(ORB_STORAGE_KEY, JSON.stringify({
-      side,
-      yRatio: Number(clamp(yRatio, 0, 1).toFixed(4)),
-    }));
-  } catch {
-    // Ignore storage quota / private mode failures for UI position preference.
-  }
+function writeJson(window, key, value) {
+  // Private mode or a full quota only costs the saved preference.
+  try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* keep the in-memory value */ }
+}
+
+function loadOrbPosition(window) {
+  const saved = readJson(window, ORB_STORAGE_KEY);
+  return {
+    side: saved?.side === 'left' ? 'left' : 'right',
+    yRatio: Number.isFinite(saved?.yRatio) ? clamp(saved.yRatio, 0, 1) : 0.24,
+  };
 }
 
 function stopGamePropagation(node) {
@@ -58,197 +54,8 @@ function stopGamePropagation(node) {
   }
 }
 
-function createTileSwitch(element, key, label, settings, optionsMap, { master = false, className = '' } = {}) {
-  const button = element('button', ['tile-switch', master ? 'tile-master' : '', className].filter(Boolean).join(' '));
-  button.type = 'button';
-  button.dataset.option = key;
-  button.setAttribute('role', 'switch');
-  const title = element('span', 'tile-title', label);
-  const track = element('span', 'track');
-  track.setAttribute('aria-hidden', 'true');
-  button.append(title);
-  let enabledLabel;
-  if (master) {
-    const masterState = element('span', 'reward-control-state');
-    masterState.setAttribute('aria-hidden', 'true');
-    enabledLabel = element('small');
-    masterState.append(enabledLabel, track);
-    button.append(masterState);
-  } else {
-    button.append(track);
-  }
-  button.setAttribute('aria-checked', String(settings.enabled(key)));
-  button.addEventListener('click', () => settings.set(key, !settings.enabled(key)));
-  optionsMap?.set(key, button);
-  return { button, enabledLabel };
-}
-
-function mountRewards(element, section, master, enabledLabel, rewards) {
-  const categories = element('div', 'reward-grid');
-  categories.dataset.rewardExclusions = '';
-  categories.setAttribute('role', 'group');
-  categories.setAttribute('aria-label', '领取选项');
-  const cards = [...rewardExclusions, ['mail', '邮件', true], ['autoFlip', '免费翻翻', true]]
-    .map(([key, label, inverted = false]) => {
-      const button = element('button', 'reward-card');
-      const name = element('span', 'reward-name', label);
-      const mark = element('span', 'reward-mark');
-      button.type = 'button';
-      button.dataset.rewardOption = key;
-      button.setAttribute('aria-label', `不领取${label}`);
-      button.addEventListener('click', () => rewards.setOption(key, !rewards.snapshot().config[key]));
-      button.append(name, mark);
-      categories.append(button);
-      return { key, button, mark, inverted };
-    });
-
-  const codes = element('div', 'reward-codes');
-  codes.dataset.rewardCodeOptions = '';
-  const actions = element('div', 'reward-code-actions');
-  const codeButtons = [
-    ['codes', '领取', '领取兑换码', 'aria-checked'],
-    ['shareCodes', '分享', '分享兑换码', 'aria-pressed'],
-  ].map(([key, label, accessibleLabel, state]) => {
-    const button = element('button', '', label);
-    button.type = 'button';
-    button.dataset.rewardOption = key;
-    button.setAttribute('aria-label', accessibleLabel);
-    if (state === 'aria-checked') button.setAttribute('role', 'switch');
-    if (key === 'shareCodes') button.title = '只分享游戏确认兑换成功的兑换码。';
-    button.addEventListener('click', () => rewards.setOption(key, !rewards.snapshot().config[key]));
-    actions.append(button);
-    return { key, button, state };
-  });
-  codes.append(element('span', '', '兑换码'), actions);
-  const rewardStatus = element('p', 'reward-status');
-  rewardStatus.setAttribute('role', 'status');
-  section.append(categories, codes, rewardStatus);
-
-  function render(state = rewards.snapshot()) {
-    master.disabled = !state.accountReady;
-    enabledLabel.textContent = state.config.automatic ? '已开启' : '已关闭';
-    for (const { key, button, mark, inverted } of cards) {
-      const skipped = inverted ? !state.config[key] : !!state.config[key];
-      button.setAttribute('aria-pressed', String(skipped));
-      button.disabled = !state.accountReady || !state.config.automatic;
-      mark.textContent = skipped ? '跳过' : '领取';
-    }
-    for (const { key, button, state: attribute } of codeButtons) {
-      button.setAttribute(attribute, String(state.accountReady && !!state.config[key]));
-      button.disabled = !state.accountReady;
-    }
-    const message = !state.accountReady
-      ? '进入大厅后可设置'
-      : state.config.automatic || state.config.codes
-        ? state.sourceError || state.status
-        : '';
-    rewardStatus.textContent = message;
-    rewardStatus.hidden = !message;
-  }
-  render();
-  return rewards.subscribe(render);
-}
-
-function mountLegacyCards(document, element, container, legacyCards, closePanel) {
-  const section = element('section', 'section-block');
-  const actions = element('div', 'legacy-actions');
-  const reminders = element('div', 'tile-grid');
-  const rows = legacyCards.snapshot().cards.map(card => {
-    const action = element('button', 'action-tile');
-    action.type = 'button';
-    action.append(createIcon(document, 'cardVip'), element('span', '', card.name));
-    action.addEventListener('click', () => legacyCards.select(card.type));
-
-    const reminder = element('button', 'tile-switch native-reminder');
-    reminder.type = 'button';
-    reminder.setAttribute('role', 'switch');
-    reminder.setAttribute('aria-label', `${card.name}到期提醒`);
-    const text = element('span', 'tile-title');
-    const track = element('span', 'track');
-    track.setAttribute('aria-hidden', 'true');
-    reminder.append(text, track);
-    reminder.addEventListener('click', () => legacyCards.setReminder(card.type));
-
-    actions.append(action);
-    reminders.append(reminder);
-    return { action, reminder, text };
-  });
-  const status = element('p', 'native-status');
-  status.setAttribute('role', 'status');
-  section.append(element('h2', 'section-heading', '旧周月卡'), actions, reminders, status);
-  container.append(section);
-
-  let wasConfirming = false;
-  function render(state = legacyCards.snapshot()) {
-    for (const [index, row] of rows.entries()) {
-      const card = state.cards[index];
-      row.action.disabled = !state.ready || state.busy;
-      row.reminder.disabled = !state.ready;
-      row.reminder.setAttribute('aria-checked', String(card.remind));
-      const condition = card.active === true ? '有效' : card.active === false ? '到期/未开通' : '未知';
-      row.text.textContent = `${card.name} · ${condition}`;
-    }
-    status.textContent = state.ready ? state.status : '进入大厅后可查询旧卡';
-    status.hidden = !status.textContent;
-    if (state.confirming && !wasConfirming) closePanel();
-    wasConfirming = state.confirming;
-  }
-  render();
-  return legacyCards.subscribe(render);
-}
-
-function mountAppearance(window, document, element, container, appearance, grade, closePanel, isVisible) {
-  const section = element('section', 'section-block');
-  const actions = element('div', 'appearance-grid');
-  const buttons = [
-    ['background', '背景', 'background', 'bg'],
-    ['bubble', '泡泡', 'wardrobe', 'bubble'],
-    ['cards', '卡面与卡背', 'wardrobe', 'cards'],
-    ['primary', '主将皮肤', 'primary', 'primarySkin'],
-    ['secondary', '副将皮肤', 'secondary', 'secondarySkin'],
-    ['restore', '恢复游戏外观', 'hasChoices', 'restore'],
-  ].map(([key, label, flag, iconName]) => {
-    const className = key === 'restore' ? 'appearance-tile appearance-tile-restore' : 'appearance-tile';
-    const button = element('button', className);
-    button.type = 'button';
-    button.append(createIcon(document, iconName), element('span', '', label));
-    button.addEventListener('click', () => {
-      if (key === 'restore') appearance.restore();
-      else if (appearance.open(key)) closePanel();
-      render();
-    });
-    actions.append(button);
-    return { button, flag };
-  });
-  const status = element('p', 'native-status');
-  status.setAttribute('role', 'status');
-  const { button: dynamic } = createTileSwitch(element, 'unlockDynamic', '解锁动态皮肤', {
-    enabled: () => appearance.snapshot().unlockDynamic,
-    set: () => { appearance.toggleDynamic(); render(); },
-  }, null, { className: 'appearance-dynamic' });
-  dynamic.title = '让有原生动态资源的武将皮肤在本机播放动态';
-  section.append(element('h2', 'section-heading', '本地原生外观'), actions, dynamic, grade, status);
-  container.append(section);
-
-  function render() {
-    if (!isVisible()) return;
-    const state = appearance.snapshot();
-    for (const { button, flag } of buttons) button.disabled = !state[flag];
-    dynamic.disabled = !state.dynamicReady;
-    dynamic.setAttribute('aria-checked', String(state.unlockDynamic === true));
-    const message = state.status || (state.wardrobe ? '武将皮肤在牌局中选择' : '');
-    if (status.textContent !== message) status.textContent = message;
-    status.hidden = !message;
-  }
-  section.addEventListener('focusin', render);
-  const timer = window.setInterval(render, 300);
-  return { render, dispose: () => window.clearInterval(timer) };
-}
-
 export function mountPanel(window, settings, { rewards, legacyCards, appearance, ledger, matches, cloud, channel, pokerCloud } = {}) {
   const { document } = window;
-  const categories = channel ? [...CATEGORIES, { id: 'updates', shortLabel: '更新', title: '脚本更新', icon: 'sync' }] : CATEGORIES;
-  const categoryMap = new Map(categories.map(item => [item.id, item]));
   const host = document.createElement('div');
   host.id = 'sgsol-toolbox-remake-test';
   const shadow = host.attachShadow({ mode: 'open' });
@@ -260,256 +67,185 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
     return node;
   };
 
-  const root = element('div', 'ui-root');
-  root.dataset.mode = 'collapsed';
-  root.dataset.side = 'right';
-  root.dataset.layout = 'landscape';
+  // Shell state. Declared first because feature modules may call back while mounting.
+  const { side, yRatio: savedRatio } = loadOrbPosition(window);
+  let mode = 'collapsed', activePage = 'battle';
+  let dockSide = side, yRatio = savedRatio;
+  let currentOrbX = 0, currentOrbY = 0, geometry, viewportFrame;
+  let nativeInsets, nativeKeyboard = 0;
+  let idleTimer, dockTimer, holdTimer;
+  let dragState = null, swipeState = null;
+  let touchTap = false, suppressNextOrbClick = false, suppressNextDrawerClick = false;
+  const activeTabs = new Map(PAGES.filter(page => page.tabs).map(page => [page.id, page.tabs[0][0]]));
+  const currentCategory = () => viewCategory(activePage, activeTabs.get(activePage));
+  const isShown = (page, ...tabs) => mode === 'panel' && activePage === page && (!tabs.length || tabs.includes(activeTabs.get(page)));
 
+  const root = element('div', 'ui-root');
   const backdrop = element('div', 'backdrop');
   backdrop.setAttribute('aria-hidden', 'true');
 
-  // Floating Orb & Sculpted 6-Petal Flower
+  // Edge handle. The button keeps its full touch size; only the inner face shrinks.
   const orbRig = element('div', 'orb-rig');
   const orb = element('button', 'orb');
   orb.type = 'button';
-  orb.setAttribute('aria-label', '工具箱测试');
+  orb.setAttribute('aria-label', '工具箱，长按打开全部设置');
   orb.setAttribute('aria-expanded', 'false');
-  orb.setAttribute('aria-controls', 'remake-test-settings');
-
-  const orbMainIcon = createIcon(document, 'orb', 'orb-icon orb-icon-main');
-  const orbCloseIcon = createIcon(document, 'close', 'orb-icon orb-icon-close');
+  const orbFace = element('span', 'orb-face');
   const orbDot = element('span', 'orb-dot');
   orbDot.setAttribute('aria-hidden', 'true');
-  orb.append(orbMainIcon, orbCloseIcon, orbDot);
+  orbFace.append(createIcon(document, 'orb', 'orb-icon'), orbDot);
+  orb.append(orbFace);
+  orbRig.append(orb);
 
-  const petalRing = element('div', 'petal-ring');
-  const petalHalo = element('div', 'petal-halo');
-  petalHalo.setAttribute('aria-hidden', 'true');
-  petalRing.append(petalHalo);
-
-  const petalButtons = new Map();
-  for (const [index, category] of CATEGORIES.entries()) {
-    const petal = element('button', 'petal');
-    petal.type = 'button';
-    petal.dataset.category = category.id;
-    petal.setAttribute('aria-label', category.title);
-    petal.style.setProperty('--i', String(index));
-    petal.style.setProperty('--petal-rot', `${category.angleDeg + 45}deg`);
-    const angle = category.angleDeg * Math.PI / 180;
-    petal.style.setProperty('--px', `${Math.round(Math.cos(angle) * BLOOM_RADIUS)}px`);
-    petal.style.setProperty('--py', `${Math.round(Math.sin(angle) * BLOOM_RADIUS)}px`);
-    const content = element('span', 'petal-content');
-    content.append(
-      createIcon(document, category.icon, 'petal-icon'),
-      element('span', 'petal-label', category.shortLabel),
-    );
-    petal.append(content);
-    petalButtons.set(category.id, { button: petal, category });
-    petalRing.append(petal);
-  }
-  orbRig.append(petalRing, orb);
-  orbRig.style.setProperty('--petal-size', `${PETAL_SIZE}px`);
-  orbRig.style.setProperty('--bloom-r', `${BLOOM_RADIUS}px`);
-
-  // Android Game-Assistant Edge Drawer / Portrait Bottom Sheet
+  // Side sheet
   const drawer = element('section', 'drawer');
   drawer.id = 'remake-test-settings';
   drawer.setAttribute('role', 'dialog');
-  drawer.setAttribute('aria-label', '工具箱设置');
-  drawer.setAttribute('aria-hidden', 'true');
-  drawer.inert = true;
-
-  const thumbRail = element('nav', 'thumb-rail');
-  thumbRail.setAttribute('aria-label', '分类导航');
-
+  const rail = element('nav', 'thumb-rail');
+  rail.setAttribute('aria-label', '分类导航');
   const tabStrip = element('div', 'tab-strip');
   tabStrip.setAttribute('role', 'tablist');
   tabStrip.setAttribute('aria-label', '功能分类');
-
-  const backToPetalsBtn = element('button', 'rail-flower-btn');
-  backToPetalsBtn.type = 'button';
-  backToPetalsBtn.setAttribute('aria-label', '返回花环');
-  backToPetalsBtn.append(createIcon(document, 'petals'), element('span', '', '花环'));
-  thumbRail.append(tabStrip, backToPetalsBtn);
+  tabStrip.setAttribute('aria-orientation', 'vertical');
+  const closeButton = element('button', 'close-btn');
+  closeButton.type = 'button';
+  closeButton.setAttribute('aria-label', '收起');
+  closeButton.append(createIcon(document, 'close'));
+  rail.append(tabStrip, closeButton);
 
   const drawerMain = element('div', 'drawer-main');
-  const portraitHandle = element('div', 'portrait-handle');
-  portraitHandle.setAttribute('aria-hidden', 'true');
-
-  const drawerHeader = element('header', 'drawer-header');
-  const titleGroup = element('div', 'drawer-title-group');
-  const titleText = element('h1', 'drawer-title');
-  const headerPill = element('span', 'header-pill');
-  titleGroup.append(titleText, headerPill);
-
-  const closeCardBtn = element('button', 'close-btn');
-  closeCardBtn.type = 'button';
-  closeCardBtn.setAttribute('aria-label', '收起');
-  closeCardBtn.append(createIcon(document, 'close'));
-  drawerHeader.append(titleGroup, closeCardBtn);
-
   const cardBody = element('div', 'card-body');
   const status = element('p', 'status');
   status.hidden = true;
   status.setAttribute('role', 'status');
   cardBody.append(status);
-
-  drawerMain.append(portraitHandle, drawerHeader, cardBody);
-  drawer.append(thumbRail, drawerMain);
+  drawerMain.append(cardBody);
+  drawer.append(rail, drawerMain);
 
   const tabButtons = new Map();
   const panes = new Map();
-  if (channel) tabStrip.style.setProperty('--tab-count', '7');
-  for (const id of channel ? [...TAB_ORDER, 'updates'] : TAB_ORDER) {
-    const category = categoryMap.get(id);
-    const paneId = `remake-pane-${id}`;
+  const subPanes = new Map();
+  for (const page of PAGES) {
+    const paneId = `remake-pane-${page.id}`;
     const tab = element('button', 'tab-btn');
     tab.type = 'button';
     tab.setAttribute('role', 'tab');
-    tab.setAttribute('aria-label', category.title);
-    tab.setAttribute('aria-selected', 'false');
     tab.setAttribute('aria-controls', paneId);
-    tab.dataset.tab = id;
-    tab.append(
-      createIcon(document, category.icon, 'tab-btn-icon'),
-      element('span', 'tab-btn-text', category.shortLabel),
-    );
+    tab.dataset.tab = page.id;
+    tab.append(createIcon(document, page.icon), element('span', '', page.label));
+    tab.addEventListener('click', () => selectPage(page.id));
     tabStrip.append(tab);
-    tabButtons.set(id, tab);
+    tabButtons.set(page.id, tab);
 
     const pane = element('div', 'pane');
     pane.id = paneId;
     pane.setAttribute('role', 'tabpanel');
-    pane.dataset.pane = id;
+    pane.setAttribute('aria-label', page.title);
+    pane.dataset.pane = page.id;
     pane.hidden = true;
+    if (page.tabs) {
+      const segments = createSegments(element, page.title, page.tabs, tab => selectPage(page.id, tab));
+      segments.node.classList.add('page-tabs');
+      pane.append(segments.node);
+      const nodes = new Map(page.tabs.map(([id]) => {
+        const node = element('div', 'sub-pane');
+        node.dataset.subPane = id;
+        pane.append(node);
+        return [id, node];
+      }));
+      subPanes.set(page.id, { segments, nodes });
+    }
     cardBody.append(pane);
-    panes.set(id, pane);
+    panes.set(page.id, pane);
   }
+  const subPane = (page, tab) => subPanes.get(page).nodes.get(tab);
 
-  const options = new Map();
+  const switches = new Map();
+  const register = (key, button) => switches.set(key, button);
   const controlGroups = new Map(controls);
-
-  // 1. 牌局与山河图
-  const battlePane = panes.get('battle');
-  let stopPokerCloud;
-  const battleKeys = [];
-  const revealGroup = element('div', 'reveal-options');
-  const revealButtons = [];
-  for (const [key, title, choices, fallback] of revealOptions) {
-    const row = element('div', 'reveal-option');
-    row.setAttribute('role', 'group');
-    row.setAttribute('aria-label', '明牌' + title);
-    row.append(element('span', '', title));
-    const segments = element('div', 'reveal-levels');
-    for (const value of choices) {
-      const button = element('button', '', key === 'revealOpacity' ? value + '%' : String(value));
-      button.type = 'button';
-      button.setAttribute('aria-label', key === 'revealOpacity' ? '不透明度 ' + value + '%' : '每行 ' + value + ' 张');
-      button.addEventListener('click', () => settings.set(key, value));
-      revealButtons.push({ button, key, value, fallback });
-      segments.append(button);
-    }
-    row.append(segments);
-    revealGroup.append(row);
-  }
-  function refreshReveals() {
-    revealGroup.hidden = !settings.enabled('knownHands');
-    for (const { button, key, value, fallback } of revealButtons)
-      button.setAttribute('aria-pressed', String((settings.get?.(key) ?? fallback) === value));
-  }
-  refreshReveals();
-  for (const groupName of ['牌局', '山河图']) {
-    const rows = controlGroups.get(groupName) ?? [];
-    if (!rows.length) continue;
-    const section = element('section', 'section-block');
-    section.append(element('h2', 'section-heading', groupName));
-    const grid = element('div', 'tile-grid');
-    for (const [key, label] of rows) {
-      battleKeys.push(key);
-      const { button } = createTileSwitch(element, key, label, settings, options);
-      grid.append(button);
-    }
-    section.append(grid);
-    if (groupName === '牌局') {
-      revealGroup.prepend(element('h2', 'section-heading', '明牌显示'));
-      section.append(revealGroup);
-    }
-    battlePane.append(section);
-    if (pokerCloud && groupName === '牌局') stopPokerCloud = mountPokerCloud(element, battlePane, pokerCloud);
-  }
-
-  // 2. 大厅净化
-  const purifyPane = panes.get('purify');
+  const battleRows = controlGroups.get('牌局') ?? [];
+  const shanheRows = controlGroups.get('山河图') ?? [];
   const lobbyRows = controlGroups.get('大厅') ?? [];
+
+  function switchSection(title, rows) {
+    const section = element('section', 'section-block');
+    if (title) section.append(element('h2', 'section-heading', title));
+    const grid = element('div', 'tile-grid');
+    for (const [key, label] of rows) grid.append(createTileSwitch(element, key, label, settings, register).button);
+    section.append(grid);
+    return section;
+  }
+
+  // 对局
+  const displaySection = switchSection('', battleRows.filter(([key]) => DISPLAY_KEYS.includes(key)));
+  subPane('battle', 'display').append(displaySection);
+  const refreshReveals = mountReveals(element, displaySection, settings);
+  subPane('battle', 'heroes').append(
+    switchSection('武将辅助', battleRows.filter(([key]) => !DISPLAY_KEYS.includes(key) && !POKER_KEYS.includes(key))),
+    switchSection('山河图', shanheRows),
+  );
+
+  // 斗地主
+  const recorderSection = switchSection('牌桌工具', battleRows.filter(([key]) => POKER_KEYS.includes(key)));
+  let stopPokerCloud;
+  if (pokerCloud) stopPokerCloud = mountPokerCloud(element, panes.get('poker'), pokerCloud, recorderSection);
+  else panes.get('poker').append(recorderSection);
+
+  // 大厅
+  const lobbyPane = panes.get('lobby');
   const purifyRows = lobbyRows.filter(([key]) => key !== 'autoClaim');
   if (channel && channel.supports4399Ball !== false) purifyRows.push(['hide4399Orb', '隐藏渠道悬浮球']);
-  const purifyKeys = [];
-  if (purifyRows.length) {
+  lobbyPane.append(switchSection('大厅净化', purifyRows));
+  const autoClaim = lobbyRows.find(([key]) => key === 'autoClaim');
+  let activateRewards;
+  if (autoClaim) {
     const section = element('section', 'section-block');
-    section.append(element('h2', 'section-heading', '屏蔽项'));
-    const grid = element('div', 'tile-grid');
-    for (const [key, label] of purifyRows) {
-      purifyKeys.push(key);
-      const { button } = createTileSwitch(element, key, label, settings, options);
-      grid.append(button);
-    }
-    section.append(grid);
-    purifyPane.append(section);
+    const { button, detail } = createTileSwitch(element, ...autoClaim, settings, register);
+    section.append(element('h2', 'section-heading', '每日福利'), button);
+    if (rewards) activateRewards = mountRewards(element, section, button, detail, rewards);
+    lobbyPane.append(section);
   }
+  const legacyPanel = legacyCards && mountLegacyCards(document, element, lobbyPane, legacyCards, () => setMode('collapsed'));
 
-  // 3. 福利与旧卡
-  const welfarePane = panes.get('welfare');
-  const autoClaimEntry = lobbyRows.find(([key]) => key === 'autoClaim');
-  let stopRewards;
-  if (autoClaimEntry) {
-    const [key, label] = autoClaimEntry;
-    const section = element('section', 'section-block');
-    section.append(element('h2', 'section-heading', '每日福利'));
-    const { button, enabledLabel } = createTileSwitch(element, key, label, settings, options, { master: true });
-    section.append(button);
-    if (rewards && enabledLabel) {
-      stopRewards = mountRewards(element, section, button, enabledLabel, rewards);
-    }
-    welfarePane.append(section);
-  }
-  const stopLegacyCards = legacyCards && mountLegacyCards(document, element, welfarePane, legacyCards, () => setMode('collapsed'));
-
-  // 4. 本地外观
+  // 外观
   const appearancePane = panes.get('appearance');
   const [[gradeKey, gradeLabel]] = controlGroups.get('外观');
-  const { button: grade } = createTileSwitch(element, gradeKey, gradeLabel, settings, options, { className: 'appearance-dynamic' });
+  const { button: grade } = createTileSwitch(element, gradeKey, gradeLabel, settings, register);
   grade.title = '未达五阶的自用武将在对局中显示五阶特效，仅自己可见';
   let appearancePanel;
-  let mode = 'collapsed';
-  let activeCategory = 'battle';
   if (appearance) {
-    appearancePanel = mountAppearance(
-      window,
-      document,
-      element,
-      appearancePane,
-      appearance,
-      grade,
-      () => setMode('collapsed'),
-      () => mode === 'panel' && activeCategory === 'appearance',
-    );
+    appearancePanel = mountAppearance(window, document, element, appearancePane, appearance, grade,
+      () => setMode('collapsed'), () => isShown('appearance'));
   } else {
-    const empty = element('div', 'empty-state');
-    empty.append(
-      element('p', 'empty-title', '本地原生外观'),
-      element('p', 'empty-desc', '当前环境未挂载本地外观模块，进入完整大厅或牌局后即可使用。'),
-    );
-    appearancePane.append(empty, grade);
+    appearancePane.append(element('p', 'native-status', '本地外观未就绪，进入大厅或牌局后可用。'), grade);
   }
 
-  const recordsPane = panes.get('records');
-  const previewSettings = element('section', 'section-block');
-  const { button: previewSwitch } = createTileSwitch(element, 'orbPreview', '悬浮球预览', settings, options);
-  previewSettings.append(previewSwitch);
-  recordsPane.append(previewSettings);
+  // 我的
+  const recordsPane = element('div', 'sub-pane');
+  panes.get('mine').insertBefore(recordsPane, subPane('mine', 'sync'));
   const recordsPanel = mountRecords(window, element, recordsPane, ledger, matches, () => { cardBody.scrollTop = 0; });
-  const cloudPanel = mountCloud(window, element, panes.get('sync'), cloud, { ledger, matches });
-  const preview = mountOrbPreview(window, element, orb, { ledger, matches, readSync: cloudPanel?.preview ?? (() => null) });
+  const cloudPanel = mountCloud(window, element, subPane('mine', 'sync'), cloud, { ledger, matches,
+    onCamera: active => { root.dataset.camera = String(active); } });
+
+  const settingsPane = subPane('mine', 'settings');
+  const pinnable = new Map([...battleRows, ...shanheRows]);
+  const pinSection = element('section', 'section-block');
+  const pinHeading = element('h2', 'section-heading');
+  const pinGrid = element('div', 'pin-grid');
+  let pins = normalizePins(readJson(window, PIN_STORAGE_KEY), [...pinnable.keys()]);
+  const pinButtons = [...pinnable].map(([key, label]) => {
+    const button = element('button', 'record-filter', label);
+    button.type = 'button';
+    button.addEventListener('click', () => {
+      pins = togglePin(pins, key);
+      writeJson(window, PIN_STORAGE_KEY, pins);
+      renderPins();
+    });
+    pinGrid.append(button);
+    return [key, button];
+  });
+  pinSection.append(pinHeading, pinGrid);
+  settingsPane.append(pinSection, switchSection('悬浮入口', [['orbPreview', '悬浮球预览']]));
   if (channel) {
     const section = element('section', 'section-block');
     const actions = element('div', 'legacy-actions');
@@ -522,79 +258,61 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
     }
     const source = element('p', 'native-status');
     source.setAttribute('role', 'status');
-    section.append(actions, source);
-    panes.get('updates').append(section);
+    section.append(element('h2', 'section-heading', '脚本更新'), actions, source);
+    settingsPane.append(section);
     channel.showUpdateStatus = message => { source.textContent = message; };
   }
 
+  const preview = mountOrbPreview(window, element, orb, { ledger, matches, face: orbFace, readSync: cloudPanel.preview });
+  const dock = mountDock(element, settings, { names: pinnable, pokerCloud, resized: placeDock,
+    openPanel: () => setMode(transition(mode, 'all')) });
+
+  function renderPins() {
+    pinHeading.textContent = `快捷浮窗 ${pins.length}/${MAX_PINS}`;
+    for (const [key, button] of pinButtons) {
+      const pinned = pins.includes(key);
+      button.setAttribute('aria-pressed', String(pinned));
+      button.disabled = !pinned && pins.length >= MAX_PINS;
+    }
+    dock.setPins(pins);
+  }
+
+  function setLive(active) { orb.classList.toggle('is-live', active === true); }
+  const stopDock = pokerCloud?.subscribe(state => { dock.render(); setLive(state?.automatic); });
+
   function updatePreview() {
-    preview.setActive(mode === 'collapsed' && !dragState?.moved && settings.enabled('orbPreview'));
+    preview.setActive(mode === 'collapsed' && !dragState?.moved && !orb.classList.contains('is-idle') && settings.enabled('orbPreview'));
   }
 
   function updateFeaturePanels() {
-    recordsPanel.setActive(mode === 'panel' && activeCategory === 'records');
-    cloudPanel?.setActive(mode === 'panel' && activeCategory === 'sync');
-    channel?.viewChanged(mode, activeCategory);
+    activateRewards?.(isShown('lobby'));
+    legacyPanel?.setActive(isShown('lobby'));
+    appearancePanel?.setActive(isShown('appearance'));
+    recordsPanel.setActive(isShown('mine', 'ledger', 'matches'));
+    cloudPanel.setActive(isShown('mine', 'sync'));
+    channel?.viewChanged(mode, currentCategory());
   }
-
-  // State & responsive layout geometry
-  const savedPos = loadOrbPosition(window);
-  let dockSide = savedPos.side;
-  let yRatio = savedPos.yRatio;
-  let idleTimer = 0;
-  let dragState = null;
-  let swipeState = null;
-  let touchTap = false;
-  let suppressNextOrbClick = false;
-  let suppressNextDrawerClick = false;
-  let hasVisitedPanel = false;
-  let currentOrbX = 0;
-  let currentOrbY = 0;
 
   function viewportSize() {
     const vv = window.visualViewport;
     // Some game pages scale down a wide layout viewport to fit a phone.
     // Keep the overlay's touch targets at phone size without changing the game.
     const scale = Math.min(vv?.scale || 1, 1);
+    const height = vv?.height || window.innerHeight, top = vv?.offsetTop || 0;
     return {
       vw: Math.floor((vv?.width || window.innerWidth) * scale),
-      vh: Math.floor((vv?.height || window.innerHeight) * scale),
-      scale, left: vv?.offsetLeft || 0, top: vv?.offsetTop || 0,
+      vh: Math.floor(height * scale),
+      scale, left: vv?.offsetLeft || 0, top, visualBottom: top + height,
     };
   }
 
-  // Reads notch / gesture-bar insets so the orb never hides under a cutout.
+  // CSS insets are the fallback when the native side reports nothing.
   const safeProbe = element('div', 'safe-probe');
   safeProbe.setAttribute('aria-hidden', 'true');
-  function safeInsets() {
+  function cssInsets() {
     const style = safeProbe.isConnected ? window.getComputedStyle(safeProbe) : null;
-    const read = prop => Math.max(0, Math.round(parseFloat(style?.[prop]) || 0));
+    const read = prop => parseFloat(style?.[prop]) || 0;
     return { top: read('paddingTop'), right: read('paddingRight'), bottom: read('paddingBottom'), left: read('paddingLeft') };
-  }
-
-  function layoutMetrics(vw, vh) {
-    const shortEdge = Math.min(vw, vh);
-    const compact = shortEdge <= 500 || (window.matchMedia('(pointer: coarse)').matches && shortEdge <= 650);
-    const isPortrait = vh > vw && (compact || vw < 560);
-    const orbSize = compact ? 48 : 56;
-    const edgePad = compact ? 2 : 12;
-    const safe = safeInsets();
-    const drawerW = compact
-      ? Math.min(vw - safe.left - safe.right, Math.round(clamp(vw * 0.58, 328, 400)))
-      : Math.round(Math.min(vw - 16, clamp(vw * 0.56, 388, 488)));
-    const bounds = {
-      minX: edgePad + safe.left,
-      maxX: Math.max(edgePad + safe.left, vw - edgePad - safe.right - orbSize),
-      minY: edgePad + safe.top,
-      maxY: Math.max(edgePad + safe.top, vh - edgePad - safe.bottom - orbSize),
-    };
-    return { compact, isPortrait, orbSize, edgePad, drawerW, bounds, safe };
-  }
-
-  function computeDockCoords({ minX, maxX, minY, maxY }) {
-    const x = dockSide === 'left' ? minX : maxX;
-    const y = Math.round(minY + yRatio * (maxY - minY));
-    return { x, y };
   }
 
   function setOrbCoords(x, y) {
@@ -604,169 +322,147 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
     orbRig.style.setProperty('--y', `${y}px`);
   }
 
+  function placeDock() {
+    if (mode !== 'dock' || !geometry) return;
+    dock.root.style.setProperty('--dock-y', `${dockTop({
+      orbY: currentOrbY, dockHeight: dock.root.offsetHeight, vh: geometry.vh, safe: geometry.safe })}px`);
+    channel?.layoutChanged?.();
+  }
+
   function syncGeometry() {
-    const { vw, vh, left, top, scale } = viewportSize();
-    const metrics = layoutMetrics(vw, vh);
-    const { compact, isPortrait, orbSize, edgePad, drawerW, safe } = metrics;
-
+    const { vw, vh, left, top, scale, visualBottom } = viewportSize();
+    const safe = mergeInsets(cssInsets(), nativeInsets);
+    const keyboard = keyboardInset({ overlap: nativeKeyboard, layoutHeight: window.innerHeight, visualBottom, vh });
+    geometry = { vw, vh, scale, safe, bounds: orbBounds({ vw, vh, safe }) };
     root.style.width = `${vw}px`;
-    root.style.setProperty('--visible-h', `${vh}px`);
     root.style.transform = `translate(${left}px, ${top}px) scale(${1 / scale})`;
-    for (const [side, inset] of Object.entries(safe)) root.style.setProperty(`--safe-${side}`, `${inset}px`);
-    if (root.dataset.compact !== String(compact)) {
-      root.dataset.compact = String(compact);
-      backToPetalsBtn.hidden = compact;
-      if (compact) {
-        thumbRail.append(closeCardBtn);
-        cardBody.prepend(drawerHeader);
-      } else {
-        drawerHeader.append(closeCardBtn);
-        drawerMain.insertBefore(drawerHeader, cardBody);
-      }
-      if (compact && mode === 'petals') {
-        setMode('panel');
-        return;
-      }
-    }
+    root.style.setProperty('--visible-h', `${vh}px`);
+    root.style.setProperty('--keyboard', `${keyboard}px`);
+    root.style.setProperty('--sheet-w', `${sheetWidth({ vw, safe, side: dockSide })}px`);
+    for (const [name, inset] of Object.entries(safe)) root.style.setProperty(`--safe-${name}`, `${inset}px`);
     root.dataset.side = dockSide;
-    root.dataset.layout = isPortrait ? 'portrait' : 'landscape';
-    root.style.setProperty('--orb-size', `${orbSize}px`);
-    root.style.setProperty('--dock-gap', `${edgePad}px`);
-    root.style.setProperty('--drawer-w', `${drawerW}px`);
-
-    const dock = computeDockCoords(metrics.bounds);
-    if (mode === 'petals') {
-      const marginX = Math.min(vw / 2 - 4, BLOOM_RADIUS + PETAL_SIZE / 2 + edgePad);
-      const marginY = Math.min(vh / 2 - 4, BLOOM_RADIUS * 0.87 + PETAL_SIZE / 2 + edgePad);
-      const centerX = clamp(dock.x + orbSize / 2, marginX, vw - marginX);
-      const centerY = clamp(dock.y + orbSize / 2, marginY, vh - marginY);
-      setOrbCoords(Math.round(centerX - orbSize / 2), Math.round(centerY - orbSize / 2));
-    } else if (!dragState?.moved) {
-      setOrbCoords(dock.x, dock.y);
+    root.dataset.keyboard = String(keyboard > 0 || window.innerHeight - visualBottom > 80);
+    if (!dragState?.moved) {
+      const { x, y } = orbPoint(geometry.bounds, dockSide, yRatio);
+      setOrbCoords(x, y);
     }
+    placeDock();
+  }
+
+  // Keep the whole form, including its submit button, above the keyboard when it fits.
+  function revealFocused() {
+    const field = shadow.activeElement;
+    if (mode !== 'panel' || root.dataset.keyboard !== 'true' || !field?.matches('input, textarea')) return;
+    const form = field.closest('form');
+    const target = form && form.offsetHeight <= cardBody.clientHeight ? form : field;
+    target.scrollIntoView({ block: 'nearest' });
+  }
+
+  function tuck() {
+    window.clearTimeout(idleTimer);
+    orb.classList.add('is-idle');
+    updatePreview();
   }
 
   function resetIdleTimer() {
     window.clearTimeout(idleTimer);
     orb.classList.remove('is-idle');
-    if (mode === 'collapsed' && !dragState) {
-      idleTimer = window.setTimeout(() => orb.classList.add('is-idle'), IDLE_DELAY_MS);
-    }
+    if (mode === 'collapsed' && !dragState) idleTimer = window.setTimeout(tuck, settings.enabled('orbPreview') ? previewCycleMs : IDLE_DELAY_MS);
   }
 
-  function updateHeaderPill() {
-    if (activeCategory === 'battle') {
-      const on = battleKeys.filter(k => settings.enabled(k)).length;
-      headerPill.textContent = `${on}/${battleKeys.length} 已开启`;
-      headerPill.hidden = false;
-    } else if (activeCategory === 'purify') {
-      const on = purifyKeys.filter(k => settings.enabled(k)).length;
-      headerPill.textContent = `${on}/${purifyKeys.length} 已开启`;
-      headerPill.hidden = false;
-    } else if (activeCategory === 'welfare') {
-      headerPill.textContent = settings.enabled('autoClaim') ? '自动领取中' : '手动模式';
-      headerPill.hidden = false;
-    } else if (activeCategory === 'appearance') {
-      headerPill.textContent = '本地生效';
-      headerPill.hidden = false;
-    } else {
-      headerPill.hidden = true;
-    }
+  function pauseDockTimer() { window.clearTimeout(dockTimer); }
+  function resetDockTimer() {
+    pauseDockTimer();
+    if (mode === 'dock') dockTimer = window.setTimeout(() => dispatch('timeout'), DOCK_TIMEOUT_MS);
   }
 
-  function selectCategory(id, { focusPanel = false } = {}) {
-    if (!categoryMap.has(id)) return;
-    activeCategory = id;
-    const category = categoryMap.get(id);
-    titleText.textContent = category.title;
-    updateHeaderPill();
-
-    for (const [catId, tab] of tabButtons.entries()) {
-      tab.setAttribute('aria-selected', String(catId === id));
+  function selectPage(id, tab) {
+    const changedPage = activePage !== id;
+    activePage = id;
+    if (tab) activeTabs.set(id, tab);
+    const page = PAGES.find(item => item.id === id);
+    const current = activeTabs.get(id);
+    drawer.setAttribute('aria-label', page.title);
+    for (const [pageId, button] of tabButtons) button.setAttribute('aria-selected', String(pageId === id));
+    for (const [pageId, pane] of panes) pane.hidden = pageId !== id;
+    if (page.tabs) {
+      const { segments, nodes } = subPanes.get(id);
+      segments.select(current);
+      for (const [tabId, node] of nodes) node.hidden = tabId !== current;
     }
-    for (const [catId, pane] of panes.entries()) {
-      pane.hidden = catId !== id;
+    if (id === 'mine') {
+      const isRecords = current === 'ledger' || current === 'matches';
+      recordsPane.hidden = !isRecords;
+      if (isRecords) recordsPanel.select(current);
     }
-    for (const [catId, { button }] of petalButtons.entries()) {
-      button.classList.toggle('is-active', hasVisitedPanel && catId === id);
-    }
-    if (id === 'appearance') appearancePanel?.render();
     updateFeaturePanels();
-    cardBody.scrollTop = 0;
-    if (focusPanel) closeCardBtn.focus();
+    if (changedPage || tab) cardBody.scrollTop = 0;
   }
 
-  function setMode(nextMode, categoryId) {
-    if (nextMode === 'panel') hasVisitedPanel = true;
-    else if (nextMode === 'collapsed') hasVisitedPanel = false;
-
-    if (categoryId) selectCategory(categoryId);
-    else if (nextMode === 'petals' || nextMode === 'collapsed') {
-      for (const [catId, { button }] of petalButtons.entries()) {
-        button.classList.toggle('is-active', hasVisitedPanel && catId === activeCategory);
-      }
-    }
-
-    mode = nextMode;
+  function setMode(next) {
+    if (mode === 'panel' && next !== 'panel') shadow.activeElement?.blur();
+    mode = next;
     root.dataset.mode = mode;
+    dock.root.hidden = mode !== 'dock';
+    if (mode === 'dock') dock.render();
     updateFeaturePanels();
-    updatePreview();
-
-    const expanded = mode !== 'collapsed';
-    orb.setAttribute('aria-expanded', String(expanded));
-    orbRig.inert = mode === 'panel';
-
-    const petalsHidden = mode !== 'petals';
-    petalRing.setAttribute('aria-hidden', String(petalsHidden));
-    petalRing.inert = petalsHidden;
-
-    const cardHidden = mode !== 'panel';
-    drawer.setAttribute('aria-hidden', String(cardHidden));
-    drawer.inert = cardHidden;
-
+    orb.setAttribute('aria-expanded', String(mode !== 'collapsed'));
+    drawer.setAttribute('aria-hidden', String(mode !== 'panel'));
     drawer.style.removeProperty('--swipe-x');
-    drawer.style.removeProperty('--swipe-y');
     drawer.classList.remove('swiping');
-
     syncGeometry();
-    if (mode === 'panel') {
-      updateHeaderPill();
-      if (activeCategory === 'appearance') appearancePanel?.render();
-    }
     resetIdleTimer();
+    resetDockTimer();
+    updatePreview();
   }
 
-  // Event wiring
-  for (const [id, { button }] of petalButtons.entries()) {
-    button.addEventListener('click', () => {
-      selectCategory(id);
-      setMode('panel');
-    });
+  function dispatch(event) {
+    const next = transition(mode, event);
+    if (next === mode) return false;
+    setMode(next);
+    return true;
   }
 
-  for (const [id, tab] of tabButtons.entries()) {
-    tab.addEventListener('click', () => selectCategory(id));
+  function dismissOutside() {
+    if (mode !== 'dock') return;
+    dispatch('outside');
+    // The player is back in the game, so get out of the way at once.
+    tuck();
   }
 
-  backToPetalsBtn.addEventListener('click', () => setMode('petals'));
-  closeCardBtn.addEventListener('click', () => setMode('collapsed'));
-  backdrop.addEventListener('click', () => setMode('collapsed'));
+  // One level at a time: inner step, then sheet or dock.
+  function back() {
+    if (isShown('mine', 'sync') && cloudPanel.back()) return true;
+    if (isShown('mine', 'ledger', 'matches') && recordsPanel.back()) return true;
+    return dispatch('back');
+  }
 
-  // Drag & tap handling on orb
+  closeButton.addEventListener('click', () => dispatch('close'));
+  backdrop.addEventListener('click', () => dispatch('outside'));
+  for (const eventName of ['pointerdown', 'keydown']) dock.root.addEventListener(eventName, pauseDockTimer);
+  for (const eventName of ['pointerup', 'pointercancel', 'keyup']) dock.root.addEventListener(eventName, resetDockTimer);
+
+  // In the WebView, touches outside the dock never arrive here. The native side reports them.
+  const onPagePointer = event => { if (!event.composedPath().includes(dock.root)) dismissOutside(); };
+  window.addEventListener('pointerdown', onPagePointer, true);
+
+  // Tap, hold and drag on the handle
   orb.addEventListener('pointerdown', event => {
     event.stopPropagation();
-    if (!event.isPrimary) return;
-    if (event.button !== undefined && event.button !== 0 && event.pointerType === 'mouse') return;
+    if (!event.isPrimary || event.pointerType === 'mouse' && event.button !== 0) return;
     touchTap = false;
-    dragState = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      originX: currentOrbX,
-      originY: currentOrbY,
-      moved: false,
-    };
+    suppressNextOrbClick = false;
+    dragState = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+      originX: currentOrbX, originY: currentOrbY, moved: false };
     resetIdleTimer();
+    updatePreview();
+    window.clearTimeout(holdTimer);
+    holdTimer = window.setTimeout(() => {
+      if (!dragState || dragState.moved) return;
+      dragState = null;
+      suppressNextOrbClick = true;
+      dispatch('hold');
+    }, HOLD_MS);
     try {
       orb.setPointerCapture(event.pointerId);
     } catch {
@@ -776,108 +472,74 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
 
   orb.addEventListener('pointermove', event => {
     if (!dragState || event.pointerId !== dragState.pointerId) return;
-    const { vw, vh, scale } = viewportSize();
+    const { scale, bounds } = geometry;
     const dx = (event.clientX - dragState.startX) * scale;
     const dy = (event.clientY - dragState.startY) * scale;
     if (!dragState.moved) {
       if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
       dragState.moved = true;
+      window.clearTimeout(holdTimer);
       updatePreview();
-      if (mode !== 'collapsed') setMode('collapsed');
       orbRig.classList.add('dragging');
     }
-    const { bounds } = layoutMetrics(vw, vh);
-    const nextX = clamp(dragState.originX + dx, bounds.minX, bounds.maxX);
-    const nextY = clamp(dragState.originY + dy, bounds.minY, bounds.maxY);
-    setOrbCoords(Math.round(nextX), Math.round(nextY));
+    const x = Math.round(clamp(dragState.originX + dx, bounds.minX, bounds.maxX));
+    const y = Math.round(clamp(dragState.originY + dy, bounds.minY, bounds.maxY));
+    if (currentOrbX !== x || currentOrbY !== y) setOrbCoords(x, y);
   });
 
   function finishOrbDrag(event) {
     if (!dragState || event.pointerId !== dragState.pointerId) return;
-    const wasMoved = dragState.moved;
-    touchTap = event.pointerType === 'touch' && event.type === 'pointerup' && !wasMoved;
+    window.clearTimeout(holdTimer);
+    const { moved } = dragState;
+    touchTap = event.pointerType === 'touch' && event.type === 'pointerup' && !moved;
     dragState = null;
     try {
       if (orb.hasPointerCapture?.(event.pointerId)) orb.releasePointerCapture(event.pointerId);
     } catch {
       // Ignore release errors.
     }
-    updatePreview();
-    if (!wasMoved) {
-      resetIdleTimer();
-      return;
+    if (moved) {
+      suppressNextOrbClick = true;
+      window.setTimeout(() => { suppressNextOrbClick = false; }, 0);
+      orbRig.classList.remove('dragging');
+      ({ side: dockSide, yRatio } = snapOrb({ x: currentOrbX, y: currentOrbY }, geometry.vw, geometry.bounds));
+      writeJson(window, ORB_STORAGE_KEY, { side: dockSide, yRatio: Number(yRatio.toFixed(4)) });
+      syncGeometry();
     }
-    suppressNextOrbClick = true;
-    window.setTimeout(() => { suppressNextOrbClick = false; }, 0);
-    orbRig.classList.remove('dragging');
-
-    const { vw, vh } = viewportSize();
-    const { orbSize, bounds } = layoutMetrics(vw, vh);
-    const centerX = currentOrbX + orbSize / 2;
-    dockSide = centerX < vw / 2 ? 'left' : 'right';
-    const { minY, maxY } = bounds;
-    yRatio = maxY > minY ? clamp((currentOrbY - minY) / (maxY - minY), 0, 1) : 0.24;
-    saveOrbPosition(window, dockSide, yRatio);
-    syncGeometry();
     resetIdleTimer();
+    updatePreview();
   }
-
   orb.addEventListener('pointerup', finishOrbDrag);
   orb.addEventListener('pointercancel', finishOrbDrag);
-
-  function toggleOrb() {
-    if (mode !== 'collapsed') setMode('collapsed');
-    else setMode(root.dataset.compact === 'true' ? 'panel' : 'petals');
-  }
+  orb.addEventListener('contextmenu', event => event.preventDefault());
 
   // Android can suppress the compatibility click following a drag. Finish an
   // actual touch tap here and cancel its synthetic mouse click to open once.
   orb.addEventListener('touchend', event => {
     event.preventDefault();
-    if (touchTap && event.touches.length === 0) toggleOrb();
+    if (touchTap && event.touches.length === 0) dispatch('tap');
     touchTap = false;
   }, { passive: false });
-
   orb.addEventListener('click', () => {
-    if (suppressNextOrbClick) {
-      suppressNextOrbClick = false;
-      return;
-    }
-    toggleOrb();
+    if (suppressNextOrbClick) { suppressNextOrbClick = false; return; }
+    dispatch('tap');
   });
 
-  // Swipe-to-dismiss on drawer
+  // Swipe toward the docked edge to dismiss the sheet
   drawer.addEventListener('pointerdown', event => {
     event.stopPropagation();
-    if (mode !== 'panel') return;
-    if (event.target.closest?.('.tab-strip') && tabStrip.scrollWidth > tabStrip.clientWidth) return;
-    if (event.button !== undefined && event.button !== 0 && event.pointerType === 'mouse') return;
-    const layout = root.dataset.layout;
-    const inHeaderOrHandle = Boolean(event.target.closest?.('.drawer-header, .portrait-handle'));
-    if (layout === 'portrait' && !inHeaderOrHandle && cardBody.scrollTop > 2) return;
-    swipeState = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      layout,
-      side: dockSide,
-      swiping: false,
-      offset: 0,
-    };
+    if (mode !== 'panel' || event.pointerType === 'mouse' && event.button !== 0) return;
+    if (event.target.closest?.('.record-chips, input, textarea')) return;
+    swipeState = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, swiping: false, offset: 0 };
   });
 
   drawer.addEventListener('pointermove', event => {
     if (!swipeState || event.pointerId !== swipeState.pointerId) return;
-    const { scale } = viewportSize();
-    const dx = (event.clientX - swipeState.startX) * scale;
-    const dy = (event.clientY - swipeState.startY) * scale;
+    const direction = dockSide === 'right' ? 1 : -1;
+    const dx = (event.clientX - swipeState.startX) * geometry.scale;
+    const dy = (event.clientY - swipeState.startY) * geometry.scale;
     if (!swipeState.swiping) {
-      if (swipeState.layout === 'landscape') {
-        const towardEdge = swipeState.side === 'right' ? dx : -dx;
-        if (towardEdge < SWIPE_THRESHOLD_PX || Math.abs(dx) < Math.abs(dy) * 1.35) return;
-      } else {
-        if (dy < SWIPE_THRESHOLD_PX || dy < Math.abs(dx) * 1.35) return;
-      }
+      if (dx * direction < SWIPE_THRESHOLD_PX || Math.abs(dx) < Math.abs(dy) * 1.35) return;
       swipeState.swiping = true;
       drawer.classList.add('swiping');
       try {
@@ -886,37 +548,26 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
         // Ignore capture issues on synthetic pointers.
       }
     }
-    if (swipeState.layout === 'landscape') {
-      const clampedX = swipeState.side === 'right' ? Math.max(0, dx) : Math.min(0, dx);
-      swipeState.offset = Math.abs(clampedX);
-      drawer.style.setProperty('--swipe-x', `${Math.round(clampedX)}px`);
-    } else {
-      const clampedY = Math.max(0, dy);
-      swipeState.offset = clampedY;
-      drawer.style.setProperty('--swipe-y', `${Math.round(clampedY)}px`);
-    }
+    swipeState.offset = Math.max(0, dx * direction);
+    drawer.style.setProperty('--swipe-x', `${Math.round(swipeState.offset * direction)}px`);
   });
 
   function finishDrawerSwipe(event) {
     if (!swipeState || event.pointerId !== swipeState.pointerId) return;
-    const currentSwipe = swipeState;
+    const { swiping, offset } = swipeState;
     swipeState = null;
+    if (!swiping) return;
     try {
       if (drawer.hasPointerCapture?.(event.pointerId)) drawer.releasePointerCapture(event.pointerId);
     } catch {
       // Ignore release issues.
     }
-    if (!currentSwipe.swiping) return;
     suppressNextDrawerClick = true;
     window.setTimeout(() => { suppressNextDrawerClick = false; }, 0);
     drawer.classList.remove('swiping');
     drawer.style.removeProperty('--swipe-x');
-    drawer.style.removeProperty('--swipe-y');
-    if (currentSwipe.offset >= SWIPE_DISMISS_PX) {
-      setMode('collapsed');
-    }
+    if (event.type === 'pointerup' && offset >= SWIPE_DISMISS_PX) dispatch('close');
   }
-
   drawer.addEventListener('pointerup', finishDrawerSwipe);
   drawer.addEventListener('pointercancel', finishDrawerSwipe);
   drawer.addEventListener('click', event => {
@@ -927,56 +578,78 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
   }, true);
 
   shadow.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || mode === 'collapsed') return;
+    if (event.key !== 'Escape' || !back()) return;
     event.stopPropagation();
-    setMode('collapsed');
-    orb.focus();
+    if (mode === 'collapsed') orb.focus();
   });
 
-  stopGamePropagation(orbRig);
-  stopGamePropagation(drawer);
-  stopGamePropagation(backdrop);
+  for (const node of [orbRig, drawer, backdrop, dock.root]) stopGamePropagation(node);
 
-  const onViewportResize = () => syncGeometry();
+  const onViewportResize = () => {
+    viewportFrame ??= window.requestAnimationFrame(() => { viewportFrame = undefined; syncGeometry(); revealFocused(); });
+  };
   window.addEventListener('resize', onViewportResize);
   window.visualViewport?.addEventListener('resize', onViewportResize);
   window.visualViewport?.addEventListener('scroll', onViewportResize);
+  shadow.addEventListener('focusin', revealFocused);
+  // A 180-degree flip moves the cutout without a resize event.
+  const insetObserver = window.ResizeObserver && new window.ResizeObserver(onViewportResize);
 
   const stopListening = settings.listen((key, enabled) => {
-    options.get(key)?.setAttribute('aria-checked', String(enabled));
+    switches.get(key)?.setAttribute('aria-checked', String(enabled));
+    dock.refresh(key, enabled);
     if (key === 'knownHands' || key === 'revealColumns' || key === 'revealOpacity') refreshReveals();
-    updateHeaderPill();
-    if (key === 'orbPreview') updatePreview();
+    if (key === 'orbPreview') { resetIdleTimer(); updatePreview(); }
   });
 
-  selectCategory('battle');
-  setMode('collapsed');
-
-  root.append(safeProbe, backdrop, orbRig, drawer);
+  root.append(safeProbe, backdrop, orbRig, dock.root, drawer);
   shadow.append(element('style', '', panelCss), root);
   document.body.append(host);
-  syncGeometry();
+  for (const page of PAGES) if (page.tabs) subPanes.get(page.id).segments.select(activeTabs.get(page.id));
+  selectPage(activePage);
+  renderPins();
+  setMode('collapsed');
+  setLive(pokerCloud?.snapshot().automatic);
+  insetObserver?.observe(safeProbe);
 
   return {
     open: () => setMode('panel'),
     close: () => setMode('collapsed'),
+    back,
+    dismissOutside,
+    live: setLive,
+    // Native insets and keyboard overlap, already converted to CSS pixels.
+    setInsets({ keyboard = 0, ...insets }) {
+      nativeInsets = insets;
+      nativeKeyboard = keyboard;
+      syncGeometry();
+      revealFocused();
+    },
+    hitRegion: () => ({
+      rect: (mode === 'dock' ? dock.root : orb).getBoundingClientRect(),
+      expanded: mode === 'panel', dock: mode === 'dock',
+    }),
     status(message) {
-      status.textContent = message;
+      if (status.textContent !== message) status.textContent = message;
       status.hidden = !message;
       orb.classList.toggle('has-status', Boolean(message));
     },
     dispose() {
-      window.clearTimeout(idleTimer);
+      for (const timer of [idleTimer, dockTimer, holdTimer]) window.clearTimeout(timer);
+      if (viewportFrame != null) window.cancelAnimationFrame(viewportFrame);
+      insetObserver?.disconnect();
+      window.removeEventListener('pointerdown', onPagePointer, true);
       window.removeEventListener('resize', onViewportResize);
       window.visualViewport?.removeEventListener('resize', onViewportResize);
       window.visualViewport?.removeEventListener('scroll', onViewportResize);
       stopListening();
       stopPokerCloud?.();
-      stopRewards?.();
-      stopLegacyCards?.();
+      stopDock?.();
+      activateRewards?.(false);
+      legacyPanel?.dispose();
       appearancePanel?.dispose();
       recordsPanel.dispose();
-      cloudPanel?.dispose();
+      cloudPanel.dispose();
       preview.dispose();
       host.remove();
     },

@@ -348,10 +348,11 @@ export function installAppearanceRenderer(runtime, game, current) {
   }
 
   if (typeof dispatcher?.event === 'function') {
-    scope.patch(dispatcher, 'event', original => function (name, data, ...args) {
-      const id = name === backgroundEvent && Array.isArray(data) && !data[1]
-        && scene()?.wallPaper && live() && current()?.background;
-      return original.call(this, name, id > 0 ? [id, ...data.slice(1)] : data, ...args);
+    scope.patch(dispatcher, 'event', original => function (name, data) {
+      if (name !== backgroundEvent || !Array.isArray(data) || data[1]) return Reflect.apply(original, this, arguments);
+      const id = scene()?.wallPaper && live() && current()?.background;
+      if (id > 0) arguments[1] = [id, ...data.slice(1)];
+      return Reflect.apply(original, this, arguments);
     });
   }
 

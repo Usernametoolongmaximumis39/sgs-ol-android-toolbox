@@ -7,7 +7,8 @@ export class ResourceScope {
   patch(target, key, factory) {
     const own = Object.getOwnPropertyDescriptor(target, key), original = target[key];
     const changed = factory(original), scope = this;
-    const wrapper = function (...args) { return Reflect.apply(scope.closed ? original : changed, this, args); }; target[key] = wrapper;
+    // Forward the native arguments directly, including for high-frequency dispatcher hooks.
+    const wrapper = function () { return Reflect.apply(scope.closed ? original : changed, this, arguments); }; target[key] = wrapper;
     return this.add(() => { if (target[key] !== wrapper) return; if (own) Object.defineProperty(target, key, own); else delete target[key]; });
   }
   dispose() { if (this.closed) return; this.closed = true; this.controller.abort(); const errors = []; for (const fn of [...this.cleanups].reverse()) { try { fn(); } catch (e) { errors.push(e); } } return errors; }

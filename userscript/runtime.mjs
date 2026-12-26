@@ -66,7 +66,11 @@ export function currentScene(window) {
   const stage = window.Laya?.stage;
   const visible = node => node && !node.destroyed && node.visible !== false;
   const sceneLayer = stage?._children?.find(node => node.name === 'SceneLayer' || node.layerOrder === 2);
-  const rendered = sceneLayer?._children?.filter(visible).at(-1);
+  const layers = sceneLayer?._children;
+  let rendered;
+  for (let i = (layers?.length ?? 0) - 1; i >= 0; i--) {
+    if (visible(layers[i])) { rendered = layers[i]; break; }
+  }
   // The rendered scene can switch before the router updates CurrentScene.
   if (rendered?.SceneName) return rendered;
   const dispatcher = window.GameEventDispatcher?.I?.();
@@ -76,12 +80,13 @@ export function currentScene(window) {
     if (visible(scene)) return scene;
   }
   // Before the scene router is registered, walk the visible stage from front to back.
-  const stack = [stage];
+  const stack = [stage], seen = new Set();
   while (stack.length) {
     const node = stack.pop();
-    if (!visible(node)) continue;
+    if (!visible(node) || seen.has(node)) continue;
+    seen.add(node);
     if (node.SceneName) return node;
-    if (Array.isArray(node._children)) stack.push(...node._children);
+    if (Array.isArray(node._children)) for (const child of node._children) stack.push(child);
   }
   return null;
 }

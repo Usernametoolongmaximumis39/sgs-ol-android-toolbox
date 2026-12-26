@@ -177,8 +177,9 @@ export function createConfigData(win, scope) {
   function getConfigData(name) {
     name = validate(name);
     // Existing public config containers and the isolated local fixture are optional.
-    for (const container of [read(() => win.CtrUtil.AllDatas), read(() => win.SystemContext.AllDatas),
-      read(() => win.__SGS_TOOLBOX_DEMO__.configs)]) {
+    for (const container of [read(() => win.CtrUtil?.AllDatas), read(() => win.SystemContext?.AllDatas),
+      read(() => win.__SGS_TOOLBOX_DEMO__?.configs)]) {
+      if (!container) continue;
       const data = read(() => container[`${name}.sgs`]) || read(() => container[name]);
       if (!data || typeof data !== 'object') continue;
       // The native sound manager empties heromusic in place after indexing it.

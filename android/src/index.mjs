@@ -1,5 +1,6 @@
 import { boot } from '../../userscript/boot.mjs';
 import { queueMicrotask } from './compat.mjs';
+import { createLedgerStore } from './ledger-store.mjs';
 import { mountOverlayHost } from './overlay-host.mjs';
 import { installRemoteCloud } from './recording-host.mjs';
 import { createNativeBattleTransport } from './battle-transport.mjs';
@@ -17,16 +18,7 @@ export function startAndroid(window, nativeClass) {
     set: value => call('setHidden', value) === true,
     status: () => call('ballStatus') || '',
   };
-  const ledgerStore = {
-    async list(account) {
-      const data = call('ledgerList', String(account));
-      if (typeof data !== 'string') throw new Error('本机账本读取失败');
-      return JSON.parse(data);
-    },
-    async put(row) {
-      if (call('ledgerPut', JSON.stringify(row)) !== true) throw new Error('本机账本保存失败');
-    },
-  };
+  const ledgerStore = createLedgerStore(window, call);
 
   if (!window.queueMicrotask) window.queueMicrotask = queueMicrotask;
   if (!Object.hasOwn) Object.defineProperty(Object, 'hasOwn', { value: (target, key) => Object.prototype.hasOwnProperty.call(target, key), configurable: true, writable: true });

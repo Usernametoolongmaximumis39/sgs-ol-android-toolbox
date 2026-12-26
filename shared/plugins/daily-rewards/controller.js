@@ -181,7 +181,13 @@ export function createRewardsController({ adapter, settings, scope, sources, tim
     }) : [];
     return { ...state, choices, date, account: owner, accountReady: !!owner, dateReady: !!date, config: config(), logs: logs.slice(), issues, codeHistory };
   };
-  const emit = () => { for (const fn of listeners) fn(snapshot()); };
+  // Switches need neither historical attempts nor native reward planning.
+  const controls = () => ({ accountReady: Boolean(account()), config: config(), status: state.status, sourceError: state.sourceError });
+  const controlListeners = new Set();
+  const emit = () => {
+    for (const fn of listeners) fn(snapshot());
+    for (const fn of controlListeners) fn(controls());
+  };
   function log(category, text, status = 'info') {
     logs = [{ at: now(), category, text, status }, ...logs].slice(0, 12); emit();
   }
@@ -576,7 +582,7 @@ export function createRewardsController({ adapter, settings, scope, sources, tim
     return runResult;
   }
   const refresh = () => { inspect(); emit(); };
-  scope.add(() => { aborter?.abort(); sourceAborter?.abort(); pendingActions.clear(); listeners.clear(); });
+  scope.add(() => { aborter?.abort(); sourceAborter?.abort(); pendingActions.clear(); listeners.clear(); controlListeners.clear(); });
   scope.interval(() => {
     const owner = account();
     if (owner !== seenAccount) { seenAccount = owner; aborter?.abort(); sourceAborter?.abort(); verifiedCodes.clear(); logs = []; nextAutoAt = 0; state.confirmed = 0; state.sourceStatus = ''; state.sourceError = ''; state.status = owner ? '已切换账号，使用该账号独立设置' : '等待登录账号就绪'; emit(); }
@@ -587,7 +593,9 @@ export function createRewardsController({ adapter, settings, scope, sources, tim
       void importCodes('clipboard').then(changed => { if (changed && config().codes) void run('clipboard'); });
     }
   }, 2000);
-  return { snapshot, automaticEnabled: () => config().automatic, options, run, stop, refresh, refreshChoices, claimChoice, importCodes,
+  return { snapshot, controls,
+    subscribeControls(fn) { controlListeners.add(fn); return () => controlListeners.delete(fn); },
+    automaticEnabled: () => config().automatic, options, run, stop, refresh, refreshChoices, claimChoice, importCodes,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
 }
 

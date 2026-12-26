@@ -267,13 +267,13 @@ export function createEffectController(ctx, changed = () => {}) {
     }
     noticeNodes(target).forEach(node => mask(node, 'notice'));
   }
-  function discovery(scene, hasVisual) {
+  function discovery(scene, hasVisual, simple) {
     const queue = [scene, read(() => ctx.window.Laya.stage), read(() => ctx.game.getServerProxy())].filter(alive), seen = new Set();
-    const noticeDispatchers = new Set(), noticeManagers = new Set();
+    const noticeDispatchers = new Set(), noticeManagers = new Set(), visitedEvents = new Set();
     let handlerBudget = 512;
     for (let index = 0; index < queue.length && index < 512; index++) {
       const node = queue[index]; if (!alive(node) || seen.has(node)) continue; seen.add(node);
-      extended.inspect(node);
+      if (!simple || flags.ad) extended.inspect(node);
       const dispatchers = [node, read(() => node.ged)];
       if (flags.notice) {
         noticeManager(node, noticeManagers);
@@ -293,27 +293,29 @@ export function createEffectController(ctx, changed = () => {}) {
       if (hasVisual && typeof read(() => node.PlayNanManEffect) === 'function') controller(read(() => node.effectCtrl));
       // Managers are retained by native event handlers, outside the display tree.
       for (const dispatcher of dispatchers) {
-        if (handlerBudget <= 0) break;
+        if (handlerBudget <= 0 || simple && !flags.ad) break;
         const events = read(() => dispatcher?._events);
-        if (!events || typeof events !== 'object') continue;
+        if (!events || typeof events !== 'object' || visitedEvents.has(events)) continue;
+        visitedEvents.add(events);
         let count = 0;
         for (const event in events) {
           if (++count > 128) break;
           const handlers = read(() => events[event]);
           for (const handler of Array.isArray(handlers) ? handlers.slice(0, 16) : [handlers]) {
             if (handlerBudget-- <= 0) break;
-            const caller = read(() => handler.caller);
+            const caller = read(() => handler?.caller);
             extended.inspect(caller);
             if (hasVisual) controller(read(() => caller?.effectCtrl));
           }
         }
       }
       const children = read(() => node._children);
-      if (Array.isArray(children)) queue.push(...children.slice(0, Math.max(0, 512 - queue.length)));
+      if (Array.isArray(children)) for (let j = 0; j < children.length && queue.length < 512; j++) queue.push(children[j]);
       // EO draw children are not Laya Sprite._children. Hall buttons and
       // task tabs live in this separate native display list.
       const drawChildren = read(() => node.Childs);
-      if (Array.isArray(drawChildren) && drawChildren !== children) queue.push(...drawChildren.slice(0, Math.max(0, 512 - queue.length)));
+      if (Array.isArray(drawChildren) && drawChildren !== children)
+        for (let j = 0; j < drawChildren.length && queue.length < 512; j++) queue.push(drawChildren[j]);
     }
   }
   function clear(keepProb = false) {
@@ -330,7 +332,9 @@ export function createEffectController(ctx, changed = () => {}) {
       const scene = read(() => ctx.game.getScene()) || null;
       if (scene !== currentScene) { clear(); currentScene = scene; }
       available = new Set();
-      extended.refresh(scene);
+      // The remake only installs ad/notice. Avoid probing all battle effects on every node.
+      const simple = Object.keys(flags).every(key => !flags[key] || key === 'ad' || key === 'notice');
+      extended.refresh(scene, simple);
       const hasVisual = VISUAL_KEYS.some(enabled);
       if (hasVisual) {
         const soundManager = read(() => ctx.window.Laya.SoundManager);
@@ -347,7 +351,7 @@ export function createEffectController(ctx, changed = () => {}) {
         const base = read(() => ctx.game.getClass('BaseEffect').prototype);
         if (base) patchBase(base);
       }
-      const seats = read(() => ctx.game.getSeatUIs()) || [];
+      const seats = simple ? [] : read(() => ctx.game.getSeatUIs()) || [];
       for (const seat of seats.slice(0, 16)) {
         extended.seat(seat);
         if (hasVisual) {
@@ -372,7 +376,7 @@ export function createEffectController(ctx, changed = () => {}) {
           if (typeof read(() => manager.PlayHighQulaliityEffectSYS) === 'function') controller(read(() => manager.effectCtrl));
         }
       }
-      discovery(scene, hasVisual);
+      discovery(scene, hasVisual, simple);
       extended.updateNotices();
       changed();
     } catch (error) { warn(error); changed(); }

@@ -131,6 +131,16 @@ export function installHeroAssist(runtime) {
     safe('许劭辅助', () => xushao.update(operate && runtime.enabled('xushaoAssist') ? scene : null), xushao.clear);
   }
 
+  let renderFrame;
+  function scheduleRender() {
+    if (renderFrame != null) return;
+    if (!window.requestAnimationFrame) { render(); return; }
+    renderFrame = window.requestAnimationFrame(() => {
+      renderFrame = undefined;
+      if (!scope.closed) safe('武将辅助', () => { syncScene(); render(); }, clear);
+    });
+  }
+
   function consume(type, raw) {
     const get = packetReader(raw);
     if (get('isSend', 'IsSend', 'is_send')) return;
@@ -167,7 +177,7 @@ export function installHeroAssist(runtime) {
       if (roleData) {
         if (permitted(scene)) quanyu.observe(packet);
         jiyu.observe(packet);
-        render();
+        scheduleRender();
         return;
       }
       const id = packet.SeatID ?? get('curSeatId', 'cur_seat_id', 'seat_id');
@@ -178,7 +188,7 @@ export function installHeroAssist(runtime) {
         if (Number.isInteger(id) && id >= 0 && id < 255) resuming = false;
       }
     }
-    render();
+    scheduleRender();
   }
 
   function syncProxy() {
@@ -204,7 +214,13 @@ export function installHeroAssist(runtime) {
     window.queueMicrotask(refresh);
   });
   runtime.on(window.Laya?.stage, window.Laya?.Event?.RESIZE ?? 'resize', refresh);
-  const timer = window.setInterval(refresh, 150);
-  runtime.cleanup(() => window.clearInterval(timer));
+  const timer = window.setInterval(() => {
+    if (renderFrame == null && !window.document?.hidden) refresh();
+    else safe('武将辅助', syncProxy, clear);
+  }, 150);
+  runtime.cleanup(() => {
+    window.clearInterval(timer);
+    if (renderFrame != null) window.cancelAnimationFrame?.(renderFrame);
+  });
   refresh();
 }

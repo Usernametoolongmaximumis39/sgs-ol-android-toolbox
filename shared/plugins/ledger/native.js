@@ -19,7 +19,15 @@ export function createNative(ctx, consume, gap) {
   const goodsManager = () => ctx.native.manager('GameGoodsManager', 'DbsCcMovegoodsRep', m => typeof m.GetGoodsNumByBaseID === 'function');
   const blessManager = () => ctx.native.manager('NewBlessManager', 170138, m => typeof m.IsInDrawTime === 'function' && typeof m.GetInfoById === 'function') ||
     ctx.native.manager('NewBlessManager', 'decodeClientQiFuNewData', m => typeof m.IsInDrawTime === 'function');
-  const inventoryComplete = () => read(() => goodsManager().selfBagFinished) === true;
+  const inventoryComplete = () => read(() => goodsManager()?.selfBagFinished) === true;
+  function countReader() {
+    const gm = goodsManager();
+    if (read(() => gm?.selfBagFinished) !== true) return () => null;
+    return id => {
+      const n = number(read(() => gm.GetGoodsNumByBaseID(id)));
+      return integer(n) ? n : null;
+    };
+  }
   function snapshot() {
     const gm = goodsManager(), rows = read(() => gm.goodsList), complete = read(() => gm.selfBagFinished) === true;
     return { complete, instances: list(rows, 50000).map(projectInstance).filter(Boolean) };
@@ -38,9 +46,8 @@ export function createNative(ctx, consume, gap) {
   }, (type, data, sender) => consume(type, data, sender), gap);
   return {
     account: () => ctx.native.account(), inventoryComplete, snapshot,
-    count(id) { const gm = goodsManager(); if (read(() => gm.selfBagFinished) !== true) return null;
-      const n = number(read(() => gm.GetGoodsNumByBaseID(id))); return integer(n) ? n : null; },
-    yuanbao() { const self = read(() => ctx.game.getSelf()); const values = ['YuanBao', 'BindYuanBao', 'FreeLimitYuanBaoNum'].map(key => number(read(() => self[key])));
+    countReader, count(id) { return countReader()(id); },
+    yuanbao() { const self = read(() => ctx.game.getSelf()); const values = ['YuanBao', 'BindYuanBao', 'FreeLimitYuanBaoNum'].map(key => number(read(() => self?.[key])));
       if (!values.every(integer)) return null;
       const total = values.reduce((sum, value) => sum + value, 0); return integer(total) ? total : null; },
     knots(config) {
@@ -73,8 +80,8 @@ export function createNative(ctx, consume, gap) {
       return { active, expires, known: true, confirmed };
     },
     icon(id, picId) {
-      const gm = goodsManager(), item = read(() => gm.GetGoodsByBaseID(id));
-      let url = read(() => item.baseInfo.ItemSmallIconUrl) || '';
+      const gm = goodsManager(), item = read(() => gm?.GetGoodsByBaseID(id));
+      let url = read(() => item?.baseInfo?.ItemSmallIconUrl) || '';
       if (!url && Number(picId) > 0) {
         // Derive the current official CDN/root from a known owned item; roots
         // differ between client builds. Never guess a fixed release directory.
