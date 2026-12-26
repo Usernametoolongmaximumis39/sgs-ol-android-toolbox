@@ -1,5 +1,7 @@
 import { YUSHI } from './model.js';
+import { nativeSeat } from '../../core/seat.js';
 
+const skillId = skill => Number(skill?.SkillId ?? skill?.ID);
 const count = value => Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
 const prefix = /^(?:(?:锁定技|转换技|[魏蜀吴群晋]势力技)[，,])?(?:出牌阶段|每回合|每轮|每阶段|每局|整局)(?:内)?限([一二两三四五六七八九十百\d]+|[Xx])次/;
 function eligible(desc, seen) {
@@ -12,8 +14,9 @@ function eligible(desc, seen) {
 
 // Read-only native skill values; never infer remaining uses from button enabled.
 export function skillCount(skill, seen = new Set(), state = {}, scene = {}) {
-  if (!skill?.Seat) return null;
-  const id = skill.SkillId, seat = skill.Seat;
+  const seat = skill?.Seat ?? skill?.seat;
+  if (!seat) return null;
+  const id = skillId(skill);
   const observed = () => state.skillUses?.complete ? state.skillUses.counts[`${id}:${seat.Index}`] || 0 : null;
   const result = (limit, used) => ({ remaining: count(limit) && count(used) ? Math.max(0, limit - used) : null });
   if (id === YUSHI) {
@@ -27,7 +30,8 @@ export function skillCount(skill, seen = new Set(), state = {}, scene = {}) {
     const limit = skill.TimelimitRound;
     return result(limit, Math.max(used, settled, 1));
   }
-  if (id === 4009) { // 刃掣的原生上限随本回合弃牌堆中的【杀】变化，最低为 1。
+  // 界钟会「排异」和「刃掣」初始上限可为 1，不能等观察到多次上限后才计数。
+  if (id === 3915 || id === 4009) {
     return seat.InDealRound ? result(skill.TimelimitRound, skill.GetSkillUseCountInRound?.()) : null;
   }
   const desc = String(skill.SpecialModeDesc || '').replace(/<[^>]*>/g, '').replace(/\s|&nbsp;/g, '');
@@ -73,10 +77,11 @@ export function createSkillCounts(ctx) {
     labels.clear(); seen.clear(); owner = seat = session = null;
   }
   return { clear, dispose: clear, update(self, state, enabled) {
-    if (!enabled || !state.active || !self?.seat || self.destroyed) { clear(); return; }
+    const currentSeat = enabled && state.active && self && !self.destroyed && nativeSeat(self);
+    if (!currentSeat) { clear(); return; }
     const identity = `${state.sessionId}:${state.deckStartSeq}`;
-    if (owner !== self || seat !== self.seat || session !== identity) clear();
-    owner = self; seat = self.seat; session = identity;
+    if (owner !== self || seat !== currentSeat || session !== identity) clear();
+    owner = self; seat = currentSeat; session = identity;
     const laya = ctx.window.Laya ?? ctx.window.laya;
     if (typeof laya?.Text !== 'function') return;
     const items = new Set((self.skillItems || []).filter(item => item && !item.destroyed));
@@ -84,7 +89,7 @@ export function createSkillCounts(ctx) {
     const keys = new Set();
     for (const item of items) {
       let label = labels.get(item), value = null;
-      const skill = item.Skill, key = `${skill?.Seat?.Index}:${skill?.SkillCard?.CardId}:${skill?.SkillId}`;
+      const skill = item.Skill, key = `${(skill?.Seat ?? skill?.seat)?.Index}:${skill?.SkillCard?.CardId}:${skillId(skill)}`;
       keys.add(key);
       if (!seen.has(key)) seen.set(key, new Set());
       try { value = skillCount(skill, seen.get(key), state, ctx.game.getScene?.()); } catch { value = { remaining: null }; }

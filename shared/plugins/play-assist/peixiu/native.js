@@ -1,6 +1,8 @@
 import { canvasTurn, nativeBox } from '../../../shared/card-reveals.js';
 import { nativeSeat } from '../../../core/seat.js';
 import { read } from '../../../shared/safe-read.js';
+import { cachedNativeWindow, isMountedWindowNode } from '../../../shared/window-cache.js';
+import { canSelect, select } from '../strategies.js';
 import { DIRECTIONS } from './routes.js';
 
 const CAIFENG = 4023;
@@ -13,11 +15,13 @@ const skillId = skill => Number(skill?.SkillId ?? skill?.ID);
 export const cardSuit = ui => Number(ui.Card?.FlowerOnSeat ?? ui.Card?.CardFlower);
 export const isSelected = ui => (ui.Card?.Selected ?? ui.Selected ?? ui.selected) === true;
 const isShown = node => !!node && !node.destroyed && node.visible !== false && node._visible !== false;
-export const isSelectable = ui => isShown(ui) && (ui.Activated ?? ui.activated) === true && typeof ui.CardUI_Click === 'function';
+export const isSelectable = (ui, hand) => isShown(ui) && canSelect(ui, hand);
 
 export function caifengContext(hand) {
+  if (!hand || hand.destroyed) return null;
   const context = hand?.SelectContext ?? hand?.selectCardContext;
-  return (hand?.AreChoosingCard ?? hand?.areChoosingCard) === true && skillId(context?.Skill) === CAIFENG ? context : null;
+  return !context?.destroyed && !context?.CardSelector?.destroyed
+    && (hand?.AreChoosingCard ?? hand?.areChoosingCard) === true && skillId(context?.Skill) === CAIFENG ? context : null;
 }
 
 export function gameCanvas(window) {
@@ -33,8 +37,11 @@ function layer(stage, name, order) {
   return children(stage).find(node => node.name === name || (node.layerOrder ?? node.LayerOrder) === order);
 }
 
+const skinWindows = ['ChangeSkinWindow', 'SelectSkinWindow'];
+
 function blocksTable(node, stage) {
   return isShown(node) && node.alpha !== 0 && (node.IsModal === true || node.IsFullScreenWindow === true
+    || skinWindows.includes(node._className_)
     || (node.mouseEnabled === true && !node.mouseThrough && node.width >= stage.width * .9 && node.height >= stage.height * .9));
 }
 
@@ -44,14 +51,18 @@ export function readBattle(ctx, scene) {
   if (scene === undefined) scene = read(() => ctx.game.getScene());
   const self = scene?.SelfSeatUi ?? scene?.selfSeatUI, seat = nativeSeat(self);
   const hand = self?.cardContainer ?? self?.CardContainer;
-  if (!isShown(scene) || scene.IsViewer || scene.isNormalOver || seat?.IsSelf !== true || seat.IsDead
+  if (!isShown(scene) || scene.IsViewer || scene.isNormalOver || self?.destroyed || seat?.IsSelf !== true || seat.IsDead
     || !hand || hand.destroyed || read(() => ctx.game.isReplay(scene))) return null;
   const caifeng = caifengContext(hand);
   if (!caifeng && !items(self.skillItems).some(item => isPeixiuSkill(skillId(item?.Skill)))
     && !PEIXIU_SKILLS.some(id => read(() => seat.HasSkill(id, false, true)) === true)) return null;
   const gameContext = read(() => ctx.game.getClass('GameContext'));
   if (read(() => gameContext.IsViewerOrReplay()) === true) return null;
-  const modal = [layer(stage, 'WindowLayer', 4), layer(stage, 'PromptLayer', 6)]
+  const dispatcher = read(() => ctx.game.getDispatcher?.());
+  const modal = skinWindows.some(name => {
+    const owner = dispatcher && cachedNativeWindow(dispatcher, name);
+    return owner && isMountedWindowNode(stage, owner);
+  }) || [layer(stage, 'WindowLayer', 4), layer(stage, 'PromptLayer', 6)]
     .some(root => isShown(root) && root.alpha !== 0 && children(root).some(node => blocksTable(node, stage)));
   // Classic advances CurrentRoundPlayerSeat. CurrentRoundSeatID is also
   // exposed, but the poker player uses it and it can be stale here.
@@ -99,13 +110,20 @@ export function ownedCards(hand) {
   return result;
 }
 
-export function setSelection(ui, selected) {
-  if (isSelectable(ui) && isSelected(ui) !== selected) ui.CardUI_Click(null);
+export function setSelection(ui, selected, hand) {
+  return isShown(ui) && select(ui, selected, hand);
 }
 
-export function selectSuit(hand, context, locks, suit, inverse) {
+export function selectSuit(hand, context, locks, suit, inverse, stillActive = () => true) {
   if (!context || caifengContext(hand) !== context) return;
-  const cards = ownedCards(hand).filter(({ ui }) => isSelectable(ui));
+  const selector = context.CardSelector;
+  const current = ({ ui, card, id, inHand }) => {
+    if (ui.destroyed || card.destroyed || caifengContext(hand) !== context || context.CardSelector !== selector || !stillActive()) return false;
+    const list = inHand ? hand.CardUis ?? hand.cardUis : hand.EquipCardUis ?? hand.equipCardUis;
+    return items(list).includes(ui) && ui.Card === card && cardId(card) === id && !card.IsVirtualCard;
+  };
+  const apply = (entry, value) => current(entry) && setSelection(entry.ui, value, hand) && current(entry);
+  const cards = ownedCards(hand).filter(({ ui }) => isSelectable(ui, hand));
   const matching = cards.filter(entry => {
     const color = cardSuit(entry.ui);
     return !locks.has(entry.id) && DIRECTIONS[color - 1]?.suit === color && (color === suit) !== inverse;
@@ -114,14 +132,12 @@ export function selectSuit(hand, context, locks, suit, inverse) {
   if (inverse) {
     const wanted = new Set(matching);
     for (const entry of cards) {
-      if (caifengContext(hand) !== context) return;
-      if (entry.ui.Card === entry.card && !wanted.has(entry)) setSelection(entry.ui, false);
+      if (!wanted.has(entry) && !apply(entry, false)) return;
     }
   }
   const selected = inverse || matching.some(({ ui }) => !isSelected(ui));
   for (const entry of matching) {
-    if (caifengContext(hand) !== context) return;
-    if (entry.ui.Card === entry.card) setSelection(entry.ui, selected);
+    if (!apply(entry, selected)) return;
   }
 }
 

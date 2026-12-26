@@ -1,4 +1,5 @@
 import { isReturnTask } from './return-tasks.js';
+import { confirmedQuestAttempt } from './quest-rewards.js';
 import { planRewards, rows, nativeMethod, taskSkipReason } from './native.js';
 import { planChoiceRewards } from './choice-rewards.js';
 import { syncMilitaryLists } from './military-rewards.js';
@@ -280,9 +281,9 @@ export function createRewardsController({ adapter, settings, scope, sources, tim
       if (sourceAborter === control) { sourceAborter = null; state.sourceLoading = false; emit(); }
     }
   }
-  function inspect(selected = config()) {
+  function inspect(selected = config(), context) {
     let plan;
-    try { plan = adapter.ready?.() === false ? { actions: [], notes: [] } : planRewards(adapter, selected); }
+    try { plan = adapter.ready?.() === false ? { actions: [], notes: [] } : planRewards(adapter, selected, context); }
     catch { return { actions: [], notes: [{ category: 'system', text: '读取游戏数据失败，请稍后重试' }] }; }
     state.pending = plan.actions.length;
     state.capabilities = plan.notes;
@@ -345,6 +346,7 @@ export function createRewardsController({ adapter, settings, scope, sources, tim
     const valid = () => !scope.signal.aborted && !signal.aborted && account() === owner && day() === date;
     const ordinaryRewards = () => source !== 'clipboard' && config().automatic;
     const enabled = category => config()[category] && (category === 'codes' || ordinaryRewards());
+    const planContext = {};
     const storageKey = key(owner) + 'attempts';
     const previous = settings.get(storageKey, {});
     const ledger = previous?.day === date && previous?.items && typeof previous.items === 'object' ? { day: date, items: { ...previous.items } } : { day: date, items: {} };
@@ -394,7 +396,8 @@ export function createRewardsController({ adapter, settings, scope, sources, tim
         }
         for (const [actionKey, entry] of Object.entries(ledger.items)) {
           if (treeStep(actionKey) || !uncertainStatuses.has(entry?.status)) continue;
-          if (safely(() => adapter.confirmedAttempt?.(actionKey, entry, militaryLists.get('jd'))) === true) {
+          if (safely(() => confirmedQuestAttempt(planContext.questInfo, actionKey) ||
+              adapter.confirmedAttempt?.(actionKey, entry, militaryLists.get('jd'))) === true) {
             ledger.items[actionKey] = { ...entry, status: 'confirmed', at: now() }; reconciled = true;
           }
         }
@@ -434,6 +437,7 @@ export function createRewardsController({ adapter, settings, scope, sources, tim
         if (valid()) {
           giftCheckedAt = now();
           const prepared = await adapter.prepare?.(selection(), { signal, valid });
+          planContext.questInfo = prepared?.questInfo;
           dailyFreeGiftCount = prepared?.dailyFreeGiftCount;
           treeReady = prepared?.treeReady !== false;
           if (prepared?.incomplete) log('system', '部分奖励配置加载失败，仍检查已就绪的领取项目');
@@ -441,10 +445,10 @@ export function createRewardsController({ adapter, settings, scope, sources, tim
       }
       catch { log('system', '部分奖励配置加载失败，仍检查已就绪的领取项目'); }
       if (valid()) reconcile();
-      const codeTotal = inspect(selection()).actions.filter(item => item.category === 'codes').length;
+      const codeTotal = inspect(selection(), planContext).actions.filter(item => item.category === 'codes').length;
       let codeAttempted = 0;
       while (valid() && count < 200) {
-        const plan = inspect(selection());
+        const plan = inspect(selection(), planContext);
         const syncKind = enabled('activities') && Object.keys(militaryNames).find(kind => !militaryLists.has(kind) &&
           (plan.actions.some(item => militaryKind(item.key) === kind) || Object.entries(ledger.items).some(([key, entry]) =>
             militaryKind(key) === kind && uncertainStatuses.has(entry?.status) && !excludedAttempt(key, entry))));
@@ -519,7 +523,8 @@ export function createRewardsController({ adapter, settings, scope, sources, tim
           ? `正在兑换 ${++codeAttempted}/${codeTotal}：${action.code}`
           : `正在领取：${action.label}`; emit();
         const needsWelfare = isDailyGift || isTree;
-        const result = await awaitClaim(action, { signal, valid: () => valid() && (needsWelfare ? enabled('welfare') : action.category === 'codes' || ordinaryRewards()), timeout, poll });
+        const result = await awaitClaim(action, { signal, valid: () => valid() && (needsWelfare ? enabled('welfare') :
+          action.category === 'tasks' ? enabled('tasks') : action.category === 'codes' || ordinaryRewards()), timeout, poll });
         if (result.status === 'not-sent') {
           if (prior) records[action.key] = prior;
           else delete records[action.key];

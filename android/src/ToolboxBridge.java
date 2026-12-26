@@ -12,6 +12,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -30,6 +31,8 @@ public final class ToolboxBridge {
     private static final String PREF = "hide4399Ball";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ToolboxSyncHttp BATTLE_HTTP = new ToolboxSyncHttp(ToolboxBridge::deliverBattleResult);
+    private static final PokerCloudHttp POKER_HTTP = new PokerCloudHttp(ToolboxBridge::deliverPokerReply,
+        StartupUpdates::granted, url -> (javax.net.ssl.HttpsURLConnection) url.openConnection());
     private static final SecureRandom BATTLE_RANDOM = new SecureRandom();
     private static final Runnable APPLY = ToolboxBridge::applyBall;
     private static WeakReference<Object> changedController = new WeakReference<>(null);
@@ -166,6 +169,41 @@ public final class ToolboxBridge {
     public static boolean supportsToolboxCloud() { return true; }
 
     public static boolean supportsBattleContribution() { return true; }
+
+    public static boolean supportsPokerCloud() { return true; }
+
+    public static int preparePokerCloud(String url, String token, String version, String ticket, int bytes) {
+        int id = POKER_HTTP.prepare(url, token, version, ticket, bytes);
+        // A game scene or the whole JS context can disappear without an abort.
+        if (id > 0) MAIN.postDelayed(() -> POKER_HTTP.cancel(id), 45000);
+        return id;
+    }
+
+    public static boolean appendPokerUpload(int id, String chunk) {
+        if (!StartupUpdates.granted() || chunk == null || chunk.length() > PokerCloudHttp.CHUNK / 3 * 4) return false;
+        try { return POKER_HTTP.append(id, Base64.decode(chunk, Base64.NO_WRAP)); }
+        catch (IllegalArgumentException invalid) { return false; }
+    }
+
+    public static boolean startPokerCloud(int id, String body) { return POKER_HTTP.start(id, body); }
+
+    public static String readPokerCloud(int id, int offset) {
+        byte[] data = POKER_HTTP.response(id);
+        if (data == null || offset < 0 || offset >= data.length) return "";
+        return Base64.encodeToString(data, offset, Math.min(PokerCloudHttp.CHUNK, data.length - offset), Base64.NO_WRAP);
+    }
+
+    public static void cancelPokerCloud(int id) { POKER_HTTP.cancel(id); }
+
+    private static void deliverPokerReply(int id, int status, int size, String retryAfter) {
+        MAIN.post(() -> {
+            if (!StartupUpdates.granted()) { POKER_HTTP.cancel(id); return; }
+            try {
+                sendJs("window.__sgsolPokerCloudReply&&window.__sgsolPokerCloudReply(" + id + "," + status + ","
+                    + size + "," + JSONObject.quote(retryAfter) + ");");
+            } catch (Exception | LinkageError unavailable) { POKER_HTTP.cancel(id); }
+        });
+    }
 
     public static String newBattleDeviceProof() {
         byte[] proof = new byte[32];

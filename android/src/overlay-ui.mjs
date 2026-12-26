@@ -69,7 +69,11 @@ const channel = {
   },
 };
 
-const panel = mountPanel(window, settings, { rewards, legacyCards, appearance, ledger, matches, channel, cloud: recording.cloud });
+const pokerCloud = {
+  ...makeSubscription('pokerCloud', { phase: 'loading', status: '等待游戏就绪。若已登录，请在「更新」中确认脚本达到 1.0.8。' }),
+  action: (key, value) => send('pokerCloud', key, value),
+};
+const panel = mountPanel(window, settings, { rewards, legacyCards, appearance, ledger, matches, channel, pokerCloud, cloud: recording.cloud });
 const shell = document.getElementById('sgsol-toolbox-remake-test').shadowRoot;
 const orb = shell.querySelector('.orb');
 
@@ -102,6 +106,7 @@ window.__sgsolReceiveToolboxState = raw => {
     for (const notify of settingsListeners) notify(key, value);
   }
   rewards.changed(); legacyCards.changed(); ledger.changed(); matches.changed();
+  pokerCloud.changed();
   panel.status(data.notice || (view.category === 'purify' ? data.ballStatus : ''));
   channel.showUpdateStatus([manualUpdateNotices.get(data.updateStatus) || data.updateStatus,
     '自动检查已开启，前台每 5 分钟检查一次'].filter(Boolean).join('。'));

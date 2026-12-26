@@ -130,7 +130,10 @@ export function createNativeAdapter(ctx, ready = () => true) {
     self: () => read(() => ctx.game.getSelf?.()) || read(() => ctx.game.getClass('UserData').Self),
     async prepare(selected, context = {}) {
       const preparation = { ...adapter, signal: context.signal || adapter.signal, valid: context.valid || (() => !adapter.signal?.aborted) };
-      const results = await Promise.allSettled([
+      // Older Android engines may lack Promise.allSettled. Keep the quest
+      // response even when another category fails to prepare.
+      let incomplete = false;
+      const results = await Promise.all([
         prepareFreeWelfare(preparation, selected),
         prepareWelfare(preparation, selected),
         rewardExclusions.some(([key]) => selected[key]) ? adapter.loadConfig('sys_gs_dbs_fs_goodsbaseinfo') : null,
@@ -138,8 +141,8 @@ export function createNativeAdapter(ctx, ready = () => true) {
         selected.tasks && rewardExclusions.some(([key]) => selected[key]) && manager('TianTiManager') ? adapter.loadConfig('mod_new_ttrank_config') : null,
         selected.sign && !signRows().length ? adapter.loadConfig('gn_zonghe') : null,
         prepareActivities(preparation, selected), prepareActivityQuests(preparation, selected),
-      ]);
-      return { dailyFreeGiftCount: results[0].value, treeReady: results[1].value === true, incomplete: results.some(result => result.status === 'rejected') };
+      ].map(task => Promise.resolve(task).catch(() => { incomplete = true; })));
+      return { dailyFreeGiftCount: results[0], treeReady: results[1] === true, questInfo: results[results.length - 1], incomplete };
     },
   };
   return adapter;
@@ -176,7 +179,7 @@ export function taskSkipReason(task, { allowSelection = false, allowRepeat = fal
   return '';
 }
 
-export function planRewards(adapter, selected = {}) {
+export function planRewards(adapter, selected = {}, { questInfo } = {}) {
   const actions = [], notes = [], cycle = adapter.day();
   const note = (category, text) => notes.push({ category, text });
   if (selected.sign) {
@@ -225,7 +228,9 @@ export function planRewards(adapter, selected = {}) {
         seen.add(id);
         const current = () => manager.GetServerTaskDataByTaskID?.(id);
         const initial = current();
-        if (!initial) continue;
+        // A modern quest listed twice must go through the server progress
+        // check and must not acquire a second, independent ledger key.
+        if (!initial || initial.IsNewQusetType === true) continue;
         const reason = taskSkipReason(initial);
         if (reason) {
           if (initial.CanAward === true && initial.HasAward !== true) note('tasks', `${taskLabel(initial, id)}：${reason}`);
@@ -261,7 +266,7 @@ export function planRewards(adapter, selected = {}) {
     try { const extra = plan(adapter, selected); actions.push(...extra.actions); notes.push(...extra.notes); }
     catch { note(category, '数据读取异常，请稍后重新检查'); }
   }
-  const quests = planActivityQuests(adapter, selected, { rows, nativeMethod, taskSkipReason, reservedIds: currentTavernTaskIds(adapter) });
+  const quests = planActivityQuests(adapter, selected, { rows, nativeMethod, taskSkipReason, reservedIds: currentTavernTaskIds(adapter), questInfo });
   actions.push(...quests.actions); notes.push(...quests.notes);
   const exclusionsEnabled = rewardExclusions.some(([key]) => selected[key]);
   const allowed = action => {

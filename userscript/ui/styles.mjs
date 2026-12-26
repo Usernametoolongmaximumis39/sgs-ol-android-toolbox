@@ -1087,6 +1087,29 @@ export const panelCss = `
   }
 
   /* Legacy Cards & Native Appearance Tiles */
+  .poker-advisor .section-heading { display: flex; align-items: center; gap: 8px; }
+  .advisor-badge {
+    margin-left: auto;
+    padding: 2px 8px;
+    color: #e6cea4;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0;
+    border: 1px solid #735938;
+    border-radius: 12px;
+  }
+  .advisor-badge[data-live="true"] { color: #afebcc; border-color: #57876f; }
+  .advisor-note, .advisor-detail { font-size: 12px; line-height: 1.55; color: #ccbea9; }
+  .advisor-detail { color: #ffe0a3; overflow-wrap: anywhere; }
+  .poker-advisor .legacy-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .poker-advisor .advisor-primary { background: #644521; border-color: #b38a50; color: #fff1ce; }
+  .poker-advisor .advisor-stop { background: #522d22; border-color: #ae6e53; color: #ffdfcb; }
+  .poker-advisor .action-tile:first-child { grid-column: 1 / -1; }
+  .advisor-record { font-size: 12px; line-height: 1.6; color: #b8e4c9; }
+  .advisor-options { display: grid; gap: 6px; }
+  .poker-advisor .advisor-wide { grid-column: 1 / -1; }
+  .poker-advisor [hidden] { display: none; }
+
   .legacy-actions {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -21,10 +21,42 @@ export const skillId = ui => Number(model(ui).FirstSkillId ?? model(ui).FirstSki
 export const cardType = ui => Number(model(ui).Type ?? model(ui).FirstSkill?.Type);
 export const equip = ui => model(ui).IsEquipCard === true || [3,4,5,6,7].includes(cardType(ui));
 export const nonBasic = ui => equip(ui) || model(ui).IsJinNangCard === true || cardType(ui) === 1;
-export function select(ui, value = true) {
-  if (typeof ui?.setSelected === 'function') { ui.setSelected(value); return true; }
-  if (typeof model(ui).G === 'function') { model(ui).G(value); return true; }
-  return false;
+// Flat faces follow the card model. Changing only the face may leave a card
+// that the native selector cannot deselect.
+export function selectionMatches(ui, selector, value = true) {
+  const card = ui?.Card, face = ui?.Selected ?? ui?.selected;
+  if ((face ?? card?.Selected) !== value || (card?.Selected != null && card.Selected !== value)) return false;
+  const cards = selector?.SelectedCards;
+  return !card || card.IsVirtualCard || !Array.isArray(cards) || cards.includes(card) === value;
+}
+export function cardSelectionMethod(card) {
+  if (typeof card?.it === 'function') return card.it;
+  if (typeof card?.$ === 'function') return card.$;
+  return card?.G;
+}
+export function canSelect(ui, hand) {
+  return available(ui) && !ui.Card?.destroyed && !hand?.destroyed && (typeof ui.CardUI_Click === 'function'
+    || typeof hand?.CardUI_Click === 'function' || typeof cardSelectionMethod(ui.Card) === 'function'
+    || (ui.Card?.Selected == null && typeof ui.setSelected === 'function'));
+}
+export function select(ui, value = true, hand) {
+  if (!canSelect(ui, hand)) return false;
+  const card = ui.Card, context = hand?.SelectContext ?? hand?.selectCardContext, selector = context?.CardSelector;
+  const before = selected(ui);
+  if (!selectionMatches(ui, selector, before)) return false;
+  if (before === value) return true;
+  if (typeof ui.CardUI_Click === 'function') ui.CardUI_Click(null);
+  else if (typeof hand?.CardUI_Click === 'function') hand.CardUI_Click({ CardUi: ui, Card: card });
+  else {
+    const change = cardSelectionMethod(card);
+    if (typeof change === 'function') change.call(card, value);
+    else ui.setSelected(value);
+  }
+  // The click may finish a prompt or recycle a face. Never follow a refused
+  // click with a second method or force confirmation.
+  return !ui.destroyed && !card?.destroyed && !hand?.destroyed && !context?.destroyed && !selector?.destroyed && ui.Card === card &&
+    (hand?.SelectContext ?? hand?.selectCardContext) === context &&
+    context?.CardSelector === selector && selectionMatches(ui, selector, value);
 }
 export function miuyanCard(cards) {
   const count = flower => cards.filter(c => suit(c) === flower).length;

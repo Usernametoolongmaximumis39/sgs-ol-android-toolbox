@@ -1,6 +1,7 @@
 import { installCards } from './cards.mjs';
 import { installEdict } from './edict.mjs';
 import { installPoker } from './poker.mjs';
+import { installPokerCloud } from './poker-cloud/controller.mjs';
 import { installPeixiu } from './peixiu.mjs';
 import { installHeroAssist } from './hero-assist.mjs';
 import { installLedgerRecorder, installMatchRecorder, installRecordingCloud } from './recording.mjs';
@@ -13,7 +14,7 @@ import { createRuntime, createSettings, gameReady } from './runtime.mjs';
 
 const modules = [
   ['卡牌', installCards], ['三国斗地主', installPoker], ['大厅', installRemakeLobby], ['山河图', installShanhe],
-  ['裴秀辅助', installPeixiu], ['武将辅助', installHeroAssist], ['云同步'], ['账本记录', installLedgerRecorder], ['战绩记录'],
+  ['裴秀辅助', installPeixiu], ['武将辅助', installHeroAssist], ['云端玄算', installPokerCloud], ['云同步'], ['账本记录', installLedgerRecorder], ['战绩记录'],
 ];
 
 function installRemakeLobby(runtime) {
@@ -34,11 +35,11 @@ export function boot(window, { mountPanel, panelReady, ledgerStore, battleTransp
   const settings = createSettings(window);
   const active = new Map();
   const errors = {};
-  let panel, lobbyControls, cloud, ledger, matches;
+  let panel, lobbyControls, cloud, ledger, matches, cards, pokerCloud;
   let initialized = false;
   let stopped = false;
   let waiting = 0;
-  const services = () => ({ ...lobbyControls, cloud, ledger, matches });
+  const services = () => ({ ...lobbyControls, cloud, ledger, matches, pokerCloud });
   function tick() {
     if (stopped) return;
     if (!panel && earlyPanel && panelReady()) panel = mountPanel(window, settings, services());
@@ -54,8 +55,10 @@ export function boot(window, { mountPanel, panelReady, ledgerStore, battleTransp
               panel?.close?.();
               if (!invitation) return () => panel?.open?.();
             })
-            : (install ?? installCloud)(runtime, cloud, ledgerStore);
+            : (install ?? installCloud)(runtime, name === '裴秀辅助' ? cards : cloud, ledgerStore);
           if (typeof installation === 'function') runtime.cleanup(installation);
+          if (name === '卡牌') cards = installation;
+          if (name === '云端玄算') pokerCloud = installation;
           if (name === '大厅') lobbyControls = installation;
           if (name === '云同步') cloud = installation;
           if (name === '账本记录') ledger = installation;

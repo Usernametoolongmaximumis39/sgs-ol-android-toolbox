@@ -1,4 +1,5 @@
 import { gzipParts } from './raw-deflate.js';
+import { Inflate, Unzlib } from 'fflate';
 
 export const MAX_FILE_BYTES = 12 * 1024 * 1024;
 export const MAX_EVENT_BYTES = 1024 * 1024;
@@ -94,7 +95,42 @@ export function string(message, field) {
   return value instanceof Uint8Array ? decodeText(value) : '';
 }
 
+// Conch has no Blob streams. Limit each inflate push as well as the total
+// output, and verify the ZIP CRC or the per-message zlib Adler checksum.
+function expandPortable(bytes, format, limit, checksum) {
+  const raw = format === 'deflate-raw';
+  if ((!raw && format !== 'deflate') || !bytes.length) throw new Error('录像压缩格式无效');
+  const chunks = [];
+  let size = 0;
+  const decoder = new (raw ? Inflate : Unzlib)(chunk => {
+    size += chunk.length;
+    if (size > limit) throw new Error('录像解压后超过读取上限');
+    chunks.push(chunk.slice());
+  });
+  for (let i = 0; i < bytes.length; i += 1024)
+    decoder.push(bytes.subarray(i,i+1024),i+1024 >= bytes.length);
+  const output = new Uint8Array(size);
+  let pos = 0;
+  for (const chunk of chunks) { output.set(chunk,pos); pos += chunk.length; }
+  if (raw && Number.isInteger(checksum)) {
+    let crc = -1;
+    for (const byte of output) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = crc >>> 1 ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    if ((~crc >>> 0) !== checksum) throw new Error('录像压缩包校验失败');
+  } else if (!raw) {
+    let a = 1, b = 0;
+    for (const byte of output) { a = (a + byte) % 65521; b = (b + a) % 65521; }
+    const expected = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(bytes.length - 4);
+    if (b * 65536 + a !== expected) throw new Error('录像消息校验失败');
+  }
+  return output;
+}
+
 export async function expand(bytes, format, limit, checksum) {
+  if (typeof DecompressionStream !== 'function' || typeof Blob !== 'function' || !Blob.prototype.stream)
+    return expandPortable(bytes, format, limit, checksum);
   let stream, parts = [bytes];
   try { stream = new DecompressionStream(format); }
   catch {

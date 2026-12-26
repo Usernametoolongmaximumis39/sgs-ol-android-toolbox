@@ -6,6 +6,7 @@ import { read } from '@toolbox/src/shared/safe-read.js';
 const fields = {
   MsgGamePlayCardNtf: { CardList: 'data' },
   PubGsCMoveCard: { MoveType: 'typeMove', CardIDs: 'data', CardCount: 'cardCnt' },
+  MsgNtfUseCardType: { CastSeatID: 'cast_seat_id' },
   PubGsCUseSpell: { SeatID: 'srcSeatId', CardCount: 'useCardCount' },
   GsCRoleOptTargetNtf: {
     SeatID: 'opt_seat_id', SrcSeatID: 'spell_caster_seat', TargetSeatID: 'target_seat_id',
@@ -13,7 +14,7 @@ const fields = {
   },
   MsgClientOperateInGameNtf: { Type: 'uType', SeatID: 'uSrcSeatId', MsgID: 'uParam', MData: 'data' },
   GsCUpdateRoleDataExNtf: { IsSpell: 'bspell', DataID: 'id' },
-  MsgGameTurnNtf: { TurnCnt: 'turn' },
+  MsgGameTurnNtf: { SeatID: 'curSeatId', TurnCnt: 'turn' },
   GsCGamephaseNtf: { SeatID: 'curSeatId', Round: 'phase' },
 };
 

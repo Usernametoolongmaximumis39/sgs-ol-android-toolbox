@@ -353,7 +353,7 @@ export function createOverlay(ctx, onSuit) {
     position(suits, left, top);
     if (suits.style.getPropertyValue('--suit-gap') !== `${gap}px`) suits.style.setProperty('--suit-gap', `${gap}px`);
     if (suits.style.getPropertyValue('--suit-size') !== `${size}px`) suits.style.setProperty('--suit-size', `${size}px`);
-    const eligible = cards.filter(entry => !locked.has(entry.id) && isSelectable(entry.ui));
+    const eligible = cards.filter(entry => !locked.has(entry.id) && isSelectable(entry.ui, geometry.hand));
     for (const [control, suit] of buttons) {
       const matching = eligible.filter(({ ui }) => cardSuit(ui) === suit);
       const selected = matching.filter(({ ui }) => isSelected(ui)).length;

@@ -1,4 +1,6 @@
 import { nativeSeat, nativeSeatId, nativeSeatOccupied } from '@toolbox/src/core/seat.js';
+import { createStableAttack } from '@toolbox/src/core/stable-attack.js';
+import { read } from '@toolbox/src/shared/safe-read.js';
 import { CARD_JOURNAL_EVENTS, cardIds, initialState, metadata, reduce } from '@toolbox/src/plugins/cards/model.js';
 import { createSkillCounts } from '@toolbox/src/plugins/cards/skill-counts.js';
 import { isNativePokerTable } from '@toolbox/src/shared/poker-table-mode.js';
@@ -9,7 +11,7 @@ import { createSourceTags } from '@toolbox/src/plugins/cards/source-tags.js';
 import { createSourceReader } from '@toolbox/src/plugins/cards/source-description.js';
 import { createHandSort } from './cards/sort.mjs';
 
-const NATIVE_MESSAGES = ['GsCStartGameRep', ...CARD_JOURNAL_EVENTS.filter(type => !type.startsWith('toolbox:') && type !== 'ClientLoginRep')];
+const NATIVE_MESSAGES = ['GsCStartGameRep', 'MsgNtfUseCardType', ...CARD_JOURNAL_EVENTS.filter(type => !type.startsWith('toolbox:'))];
 const nativeCard = (classes, id) => classes.NormalCard?.GetInstance?.(id, false);
 const cardIsVisible = card => card?.IsHide !== true && card?.isHide !== true;
 const readCount = round => {
@@ -56,10 +58,15 @@ export function installCards(runtime) {
     if (!definitions.has(id) && Date.now() >= (unresolved.get(id) || 0)) {
       let card;
       try { card = nativeCard(runtime.classes, id); } catch { /* Retry when the game card definitions finish loading. */ }
-      if (card) definitions.set(id, metadata({ getCardMeta: () => card }, id));
+      if (card) definitions.set(id, { ...metadata({ getCardMeta: () => card }, id), firstSkillId: read(() => Number(card.FirstSkillId)) });
       else unresolved.set(id, Date.now() + 1500);
     }
     return definitions.get(id) ?? metadata(null, id);
+  };
+  const stableAttack = createStableAttack(getMeta);
+  const getRemainingSlash = () => {
+    if (!scene || disposed || settled || scene !== runtime.scene()) return null;
+    return runtime.adapter.getRemainingSlash(scene, stableAttack);
   };
   const sourceContext = {
     window, game: {
@@ -72,17 +79,19 @@ export function installCards(runtime) {
   };
   const source = createSourceReader(sourceContext, { 顺手牵羊: '顺手', 过河拆桥: '过拆' });
   const tags = createSourceTags(sourceContext, null, source);
-  const presentation = createCardPresentation(runtime, getMeta, () => state, readCount, source);
+  const presentation = createCardPresentation(runtime, getMeta, () => state, readCount, source, getRemainingSlash);
   const handSort = createHandSort(runtime);
   const skillCounts = createSkillCounts({ window, game: { getScene: () => scene }, ui: {
     nativeTheme: { palette: { accent: '#ffe197', muted: '#ded4bc', bg: '#312315' }, watch: () => () => {} },
   } });
 
   function addEvent(type, payload) {
+    stableAttack.observe(type, payload);
     state = reduce(state, { type, payload, seq: ++sequence, sessionId });
   }
 
   function reset() {
+    stableAttack.reset();
     state = initialState();
     sessionId += 1;
     snapshotKey = '';
@@ -101,7 +110,7 @@ export function installCards(runtime) {
     if (isNativePokerTable(currentScene)) return;
     if (type === 'GsCStartGameRep') {
       reset(); settled = false;
-    } else if (type === 'ClientLeavetableRep') {
+    } else if (type === 'ClientLeavetableRep' || type === 'ClientLoginRep') {
       reset(); settled = true;
     } else {
       try {
@@ -208,4 +217,5 @@ export function installCards(runtime) {
     skillCounts.dispose();
   });
   sync();
+  return { getRemainingSlash };
 }

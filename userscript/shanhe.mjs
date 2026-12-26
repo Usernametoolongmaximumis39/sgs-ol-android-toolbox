@@ -1,4 +1,4 @@
-import { generalChangeIds, generalChangeText } from '@toolbox/src/plugins/shanhetu/general-preview.js';
+import { generalChangeIds, generalChangeText, hasSwapPrivilege, swapOrderText } from '@toolbox/src/plugins/shanhetu/general-preview.js';
 import { buildConfig, list, nodePreview, plain } from '@toolbox/src/plugins/shanhetu/model.js';
 import { createNativeAdapter } from '@toolbox/src/plugins/shanhetu/native.js';
 import { installShanheBattleMedia } from './shanhe/battle-media.mjs';
@@ -20,7 +20,8 @@ function eventCallers(dispatcher, event) {
 
 function cachedWindow(dispatcher, name) {
   for (const caller of eventCallers(dispatcher, 'OPEN_WINDOW')) {
-    const popup = read(() => caller.GetWindowData?.(name));
+    const data = read(() => caller.GetWindowData?.(name));
+    const popup = data?.window ?? data;
     if (popup?.parent && popup.visible !== false && !popup.destroyed) return popup;
   }
   return null;
@@ -140,13 +141,24 @@ export function installShanhe(runtime) {
 
   function showPreview(popup, pool, reopen = false) {
     if (disposed || !runtime.enabled('shanheGeneral') || !popup?.parent || popup.destroyed
-      || popup.visible === false || ('canChange' in popup && !popup.canChange)) return;
+      || popup.visible === false) return;
+    if ('canChange' in popup && !popup.canChange) { lastPreview = null; return; }
+    // New clients store the selected difficulty's pool on the window. An empty
+    // window pool must not revive stale candidates from the scene manager.
+    if ('swapPool' in popup) pool = read(() => popup.swapPool);
+    else if (pool === undefined) {
+      const current = runtime.scene();
+      const owner = read(() => current.rlManager) || read(() => current.pveMgr);
+      pool = read(() => owner.GeneralPool);
+    }
     const ids = generalChangeIds(pool);
     if (!ids?.length) { lastPreview = null; return; }
-    const signature = ids.join(',');
+    const privilege = hasSwapPrivilege(popup, pool);
+    const signature = `${privilege}:${ids.join(',')}`;
     if (!reopen && lastPreview?.popup === popup && lastPreview.signature === signature) return;
     const names = Object.fromEntries(ids.map(id => [id, read(() => runtime.classes.GeneralCard.GetInstance(id)?.CardName)]));
-    dispatcher.ShowTextPrompt?.(generalChangeText(ids, names).replaceAll(', ', '、'));
+    const text = (privilege ? swapOrderText : generalChangeText)(ids, names);
+    dispatcher.ShowTextPrompt?.(text.replaceAll(', ', '、').replaceAll('\n', '，'));
     lastPreview = { popup, signature };
   }
 
@@ -164,9 +176,7 @@ export function installShanhe(runtime) {
   function recoverPreview() {
     const popup = cachedWindow(dispatcher, GENERAL_WINDOW);
     if (!popup) { lastPreview = null; return; }
-    const current = runtime.scene();
-    const owner = read(() => current.rlManager) || read(() => current.pveMgr);
-    showPreview(popup, read(() => owner.GeneralPool));
+    if (pendingPreview?.popup !== popup) showPreview(popup);
   }
 
   function clearMap() {

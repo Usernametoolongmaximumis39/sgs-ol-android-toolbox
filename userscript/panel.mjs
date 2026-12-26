@@ -1,4 +1,5 @@
 import { rewardExclusions } from '@toolbox/src/plugins/daily-rewards/exclusions.js';
+import { mountPokerCloud } from './poker-cloud/panel.mjs';
 import { controls, revealOptions } from './runtime.mjs';
 import { mountRecords } from './records-panel.mjs';
 import { mountCloud } from './cloud-panel.mjs';
@@ -244,7 +245,7 @@ function mountAppearance(window, document, element, container, appearance, grade
   return { render, dispose: () => window.clearInterval(timer) };
 }
 
-export function mountPanel(window, settings, { rewards, legacyCards, appearance, ledger, matches, cloud, channel } = {}) {
+export function mountPanel(window, settings, { rewards, legacyCards, appearance, ledger, matches, cloud, channel, pokerCloud } = {}) {
   const { document } = window;
   const categories = channel ? [...CATEGORIES, { id: 'updates', shortLabel: '更新', title: '脚本更新', icon: 'sync' }] : CATEGORIES;
   const categoryMap = new Map(categories.map(item => [item.id, item]));
@@ -390,6 +391,7 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
 
   // 1. 牌局与山河图
   const battlePane = panes.get('battle');
+  let stopPokerCloud;
   const battleKeys = [];
   const revealGroup = element('div', 'reveal-options');
   const revealButtons = [];
@@ -433,6 +435,7 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
       section.append(revealGroup);
     }
     battlePane.append(section);
+    if (pokerCloud && groupName === '牌局') stopPokerCloud = mountPokerCloud(element, battlePane, pokerCloud);
   }
 
   // 2. 大厅净化
@@ -968,6 +971,7 @@ export function mountPanel(window, settings, { rewards, legacyCards, appearance,
       window.visualViewport?.removeEventListener('resize', onViewportResize);
       window.visualViewport?.removeEventListener('scroll', onViewportResize);
       stopListening();
+      stopPokerCloud?.();
       stopRewards?.();
       stopLegacyCards?.();
       appearancePanel?.dispose();

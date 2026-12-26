@@ -112,16 +112,17 @@ export function generalList(row, field, big, diff, chapterNumber) {
   return values;
 }
 function item(config, id) { return config.items.get(String(id)) || { id, name: `未知物品 #${id}`, desc: '配置尚未提供该物品说明', type: null, money: null }; }
+const countedReward = (name, count) => num(count) !== null && Number(count) !== 1 ? `${name} × ${count}` : name;
+const groupName = (config, group) => config.text(group.rewarditem || group.rewarddesc) || `奖励组 #${group.reward}`;
 export function reward(config, value, count) {
   if (value === null || value === undefined || value === '') return '';
-  const counted = name => num(count) !== null && Number(count) !== 1 ? `${name} × ${count}` : name;
-  if (String(value).includes(',')) { const [type, quality] = String(value).split(','); return counted(`随机${Number(quality) ? qualities[quality] || '' : ''}${itemTypes[type] || '物品'}`); }
+  if (String(value).includes(',')) { const [type, quality] = String(value).split(','); return countedReward(`随机${Number(quality) ? qualities[quality] || '' : ''}${itemTypes[type] || '物品'}`, count); }
   const group = config.tables.RewardGroup.find(row => String(row.reward) === String(value));
-  if (group) return counted(config.text(group.rewarditem || group.rewarddesc) || `奖励组 #${value}`);
+  if (group) return countedReward(groupName(config, group), count);
   const other = config.tables.Other.find(row => String(row.reward) === String(value));
   const generals = config.groups.get(String(value));
   const name = other ? config.text(other.rewardname) : generals ? generals.map(row => plain(row.generalname).replaceAll('&', '')).join('、') : item(config, value).name;
-  return counted(name);
+  return countedReward(name, count);
 }
 // A category/quality cost is a requirement, not a random reward roll. The
 // client submits the option; it does not establish which owned item is removed.
@@ -164,6 +165,36 @@ export function rewardDetail(config, id, count) {
   // Explicit compensation only; never infer from rarity or item sale price.
   const money = num(group?.abandonmoney);
   return {text:reward(config,id,count), abandonMoney: money > 0 ? money : null};
+}
+
+function namedItemGain(config, id) {
+  const entry = item(config, id);
+  return entry.type === 3 ? '习得' + entry.name : entry.name;
+}
+function otherRewardName(config, id) {
+  const other = config.tables.Other.find(row => String(row.reward) === String(id));
+  return other && config.text(other.rewardname);
+}
+function choiceGain(config, choice) {
+  const { getitem: id, getnum: count } = choice;
+  // Choose.gettype selects a namespace. For example, 3004 is both 豹变 and a 夏侯惇 group.
+  switch (Number(choice.gettype)) {
+    case 1:
+      return { text: countedReward(otherRewardName(config, id) || namedItemGain(config, id), count), abandonMoney: null };
+    case 2: {
+      const group = config.tables.RewardGroup.find(row => String(row.reward) === String(id));
+      const name = group ? groupName(config, group) : `未知奖励组 #${id}`;
+      return { text: countedReward(name, count), abandonMoney: num(group?.abandonmoney) > 0 ? Number(group.abandonmoney) : null };
+    }
+    case 3: {
+      // The native recruitment card displays the first member of the selected group.
+      const general = config.groups.get(String(id))?.[0];
+      const name = plain(general?.generalname || config.generals.get(String(general?.generalID))).replaceAll('&', '');
+      return { text: countedReward(name ? '招募' + name : `未知队友 #${id}`, count), abandonMoney: null };
+    }
+    default:
+      return rewardDetail(config, id, count);
+  }
 }
 export function choiceLoss(config, choice, location, s) {
   const category = /^(\d+),(\d+)$/.exec(String(choice?.lostitem ?? ''));
@@ -209,13 +240,14 @@ export function nodePreview(config, location, s, showOptionImpact = true) {
     const synced = current
       && Number(event?.eventType) === 2 && Number(event?.eventId) === Number(location.event) && !event?.isSelect
       ? event?.EventData?.find(row => Number(row.id ?? 0) === i - 1)?.subData : null;
+    const gainDetail = choice ? choiceGain(config, choice) : null;
+    const configuredGain = gainDetail?.text || '';
     const resolved = synced?.length ? synced.map(row => {
       if (Number(row.type ?? 0) === 0) return `铜钱 × ${row.num ?? 0}`;
-      if (Number(row.type) === 1) return reward(config,row.id,row.num);
-      const entry = config.items.get(String(row.id));
-      return entry ? entry.name + (Number(row.num ?? 1) > 1 ? ` × ${row.num}` : '') : `未知物品 #${row.id}`;
+      if (Number(row.type) === 1) return countedReward(otherRewardName(config, row.id) || `未知物品 #${row.id}`, row.num);
+      if ([2, 3, 4, 5].includes(Number(row.type))) return countedReward(namedItemGain(config, row.id), row.num);
+      return configuredGain || `未知奖励 #${row.id}`;
     }).join('、') : '';
-    const configuredGain = choice ? reward(config, choice.getitem, choice.getnum) : '';
     const unrevealed = !resolved && Number(choice?.showitem) === 1 && /随机/.test(configuredGain);
     const camp = Number(choice?.type) === 3 && Number(choice?.event1) === 2;
     const annotate = showImpact && !camp;
@@ -224,7 +256,7 @@ export function nodePreview(config, location, s, showOptionImpact = true) {
       label: config.text(adventure['option' + i]) || `选项 ${i}`, battle,
       reveal: unrevealed ? current && !event?.isSelect ? 'pending' : 'on-entry' : '',
       costHint: plain(adventure['effectvalue' + i]) === '免费' ? '免费' : '',
-      gainDetail: choice ? rewardDetail(config,choice.getitem,choice.getnum) : null,
+      gainDetail,
       loss: choiceLoss(config,choice,location,s),
       lost: choice ? rewardCost(config, choice.lostitem, choice.lostnum) : '', gain: resolved || (unrevealed ? configuredGain.replaceAll('随机', '特定') : configuredGain),
       note: !choice ? '选项配置未找到' : Number(choice.type) === 3 && Number(choice.event1) === 2 ? '进入营地' : Number(choice.type) === 7 && !battle ? '战斗配置未找到' : '' });

@@ -61,9 +61,13 @@ export function createRemakePeixiuView(ctx, onSuit, battle) {
       button.strokeColors = '#f5dfb0,#f5dfb0,#fff0bd,#c0b9ab,#fff0bd';
       button.selectedEnabled = true;
       button.ToolTip = '点选' + name + '，右键或长按选其余花色';
-      const click = (inverse, detail = 1, context) => onSuit(suit, inverse, { currentTarget: button, detail }, context);
-      let held = false;
-      button.on(laya.Event.CLICK, button, () => { if (!held) click(false); held = false; });
+      const click = (inverse, detail = 1, context, selector) => onSuit(suit, inverse, { currentTarget: button, detail }, context, selector);
+      let held = false, context, selector;
+      button.on(laya.Event.CLICK, button, () => {
+        if (!held && canPick(button)) click(false, 1, context, selector);
+        held = false;
+        context = selector = undefined;
+      });
       const item = { suit, symbol, button, pressed: '' };
       buttons.push(item);
       if (group) {
@@ -86,8 +90,13 @@ export function createRemakePeixiuView(ctx, onSuit, battle) {
         button.on(laya.Event.MOUSE_DOWN, button, () => {
           cancel();
           held = false;
-          const context = caifengContext(battle.hand);
-          timer = window.setTimeout(() => { if (context && canPick(button)) held = click(true, 1, context); }, 500);
+          context = caifengContext(battle.hand);
+          selector = context?.CardSelector;
+          timer = window.setTimeout(() => {
+            // Swallow the release click even if the prompt changed during the hold.
+            held = true;
+            if (context && canPick(button)) click(true, 1, context, selector);
+          }, 500);
         });
         button.on(laya.Event.MOUSE_OUT, button, cancel);
         button.on(laya.Event.MOUSE_UP, button, cancel);
@@ -104,7 +113,7 @@ export function createRemakePeixiuView(ctx, onSuit, battle) {
     if (!suits.visible) return;
     suits.pos(fit.left, fit.top);
     suits.size(fit.right - fit.left, fit.size);
-    const eligible = cards.filter(({ ui, id }) => !locked.has(id) && isSelectable(ui));
+    const eligible = cards.filter(({ ui, id }) => !locked.has(id) && isSelectable(ui, battle.hand));
     buttons.forEach((item, index) => {
       const { button, proxy, suit, symbol } = item;
       button.pos(index * (fit.size + fit.gap), 0);

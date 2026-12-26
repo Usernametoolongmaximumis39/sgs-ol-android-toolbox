@@ -32,6 +32,7 @@ export function mountOverlayHost(window, settings, services, ball, updater, call
       const state = {
         type: 'state', notice, updateStatus: updateStatus || updater.source(),
         cloudAccount: cloud?.account(), cloudLedger: Boolean(ledger), cloudMatches: Boolean(matches),
+        pokerCloud: services.pokerCloud?.snapshot(),
         settings: { ...settings.snapshot(), hide4399Orb: ball.enabled() }, ballStatus: ball.status(),
         rewards: reward && { accountReady: reward.accountReady, config: reward.config, status: reward.status, sourceError: reward.sourceError },
         legacyCards: legacyCards?.snapshot(), appearance: appearance?.snapshot(),
@@ -87,6 +88,7 @@ export function mountOverlayHost(window, settings, services, ball, updater, call
           else if (typeof value === 'boolean') ball.set(value);
           break;
         case 'reward': if (typeof key === 'string' && typeof value === 'boolean') rewards?.setOption(key, value); break;
+        case 'pokerCloud': services.pokerCloud?.action(key, value); break;
         case 'card': if (cardTypes.has(key)) legacyCards?.select(key); break;
         case 'reminder': if (cardTypes.has(key)) legacyCards?.setReminder(key); break;
         case 'appearance': if (appearances.has(key) && appearance?.open(key)) send({ type: 'close' }); break;

@@ -259,7 +259,7 @@ function revealLayout(runtime, scene, state, getMeta, owner, boxes, scroller, so
   for (const [id, box] of boxes) if (!visible.has(id)) { box.destroy(); boxes.delete(id); }
 }
 
-export function createCardPresentation(runtime, getMeta, getState, readCount, source) {
+export function createCardPresentation(runtime, getMeta, getState, readCount, source, getRemainingSlash) {
   const laya = runtime.window.Laya, stage = laya.stage;
   let scene, entry, entryOwner, releaseEntry, revealOwner, modal, releaseOutside, order = 'time', groupBy = 'name';
   const boxes = new Map(), revealScroll = createRevealScroll(runtime);
@@ -320,7 +320,12 @@ export function createCardPresentation(runtime, getMeta, getState, readCount, so
       modal.title = null;
     }
     placeWindow();
-    const title = count == null ? '牌堆记录' : `牌堆记录 · 剩余 ${count} 张`;
+    let title = count == null ? '牌堆记录' : `牌堆记录 · 剩余 ${count} 张`;
+    const seat = nativeSeat(scene?.SelfSeatUi);
+    if (seat?.InDealRound && !seat.IsDead && !scene.IsViewer && seat.IsSelf !== false) {
+      const left = getRemainingSlash?.();
+      title += left === Infinity ? ' · 出杀不限' : Number.isSafeInteger(left) ? ` · 可出杀 ${left} 次` : ' · 出杀次数未知';
+    }
     if (modal.title !== title) { modal.title = title; modal.root.Title = title; }
     for (const row of modal.rows) {
       if (row.kind === 'stats') {

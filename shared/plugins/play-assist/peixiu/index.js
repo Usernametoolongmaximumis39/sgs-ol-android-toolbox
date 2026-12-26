@@ -133,14 +133,15 @@ function bindBattle(ctx, battle, createPresentation) {
     }, 16);
   }
 
-  function onSuit(suit, inverse, event, expectedContext) {
+  function onSuit(suit, inverse, event, expectedContext, expectedSelector) {
     if (scope.closed || (!inverse && heldControl === event.currentTarget && event.detail !== 0)) return false;
     const state = currentBattle();
     if (!state || !confirmButton(actionBar(state.self))) return false;
     const context = caifengContext(state.hand);
-    if (!context || expectedContext && context !== expectedContext) return false;
-    selectSuit(state.hand, context, locked, suit, inverse);
-    render(state);
+    if (!context || expectedContext !== undefined && (context !== expectedContext || context.CardSelector !== expectedSelector)) return false;
+    selectSuit(state.hand, context, locked, suit, inverse, () => !scope.closed && !!currentBattle());
+    const next = currentBattle();
+    if (next) render(next);
     return true;
   }
   function toggleCard(hit) {
@@ -149,8 +150,8 @@ function bindBattle(ctx, battle, createPresentation) {
       || !ownedCards(state.hand).some(({ ui, card }) => ui === hit.ui && card === hit.card)) return false;
     if (locked.has(hit.id)) locked.delete(hit.id);
     else {
+      if (caifengContext(state.hand) && isSelected(hit.ui) && !setSelection(hit.ui, false, state.hand)) return true;
       locked.add(hit.id);
-      if (caifengContext(state.hand)) setSelection(hit.ui, false);
     }
     render(state);
     return true;
@@ -197,15 +198,16 @@ function bindBattle(ctx, battle, createPresentation) {
     const touch = event.changedTouches[0];
     const hit = locate(event, touch.clientX, touch.clientY);
     if (!hit || (!hit.control && typeof hit.target.event !== 'function')) return;
-    const context = hit.control && caifengContext(battle.hand);
+    const context = hit.control && caifengContext(battle.hand), selector = context?.CardSelector;
     const gesture = { hit, x: touch.clientX, y: touch.clientY, id: touch.identifier, held: false };
     const timer = setTimeout(() => {
       gesture.cancelTimer();
       if (press !== gesture || scope.closed) return;
       if (hit.control) {
-        if (context && overlay.canPick(hit.control) && onSuit(hit.suit, true, event, context)) {
+        if (context && overlay.canPick(hit.control)) {
           gesture.held = true;
           heldControl = hit.control;
+          onSuit(hit.suit, true, event, context, selector);
         }
       } else if (!hit.hand.dragIng) gesture.held = toggleCard(hit);
     }, HOLD_MS);
