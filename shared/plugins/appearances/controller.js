@@ -6,16 +6,18 @@ import { eligibleMode, nativeSide, projectSettlement, rankedPosition, retainedSc
 import { sideOf, knownSides } from './groups.js';
 import { RANKED_DETAIL_EVENT, RANKED_HISTORY_TAB, gameId, projectHistory, projectRankedDetail, mergeHistory, officialHistoryRow } from './history.js';
 import { exchangeSyncMatches, mergeSyncMatches } from './match-sync.js';
-import { backfillTarget, firstRecordTime, replayConnection } from './backfill.js';
+import { backfillTarget, firstRecordTime } from './backfill.js';
 import { readAppearanceReplay } from './replay.js';
 import { createContribution } from './contribution.js';
+import { recordManager } from '../poker-lobby/live/native-replay.js';
+import { replayWait } from '../poker-lobby/live/replay-clock.js';
 export const RECORD_LIMIT = 10000;
 export const BACKUP_FORMAT = 'sgs-toolbox-appearances-v1';
 const HISTORY_MODES = [26, 35, 44];
 const BACKFILL_SCAN_INTERVAL = 10 * 60000;
 const REPLAY_INTERVAL = 5000;
 export function createController(ctx, { onContributionInvite, canOfferContribution = () => true,
-  recordOnly = false, canQueryHistory = () => true, readRecordedNames } = {}) {
+  recordOnly = false, canQueryHistory = () => true, readRecordedNames, readOfficialReplay } = {}) {
   let who = { id: '' }, records = [], matches = [], startedAt = null, gaps = 0, draft = null, active = null;
   let error = '', names = {}, loading = false, storageBlocked = false, saveFailed = false, reviewing = false, reviewFailed = false, epoch = 0;
   let discardedBaisheng = 0, tableEvidence = null, inTraining = false, restoring = false, pending = null, lastSaved = null;
@@ -32,7 +34,7 @@ export function createController(ctx, { onContributionInvite, canOfferContributi
   let syncRequested = false, syncQuiet = false, syncWork = null, syncVisible = false, syncStatus = '';
   let cloudRound, replaySynced, replayWork, nextReplayAt = 0, nextReplayScan = 0;
   const replayQueue = new Map();
-  const replayCloud = () => matchBinding && transport?.readReplay && transport.backfillReady?.(who.id);
+  const replayCloud = () => matchBinding && readOfficialReplay && transport?.backfillReady?.(who.id);
   let namesError = '';
   const listeners = new Set(), notify = () => { ctx.reportError?.(error || namesError); for (const fn of [...listeners]) fn(); };
   let namesReady = false, nameAttempts = 0, nextNamesAt = 0;
@@ -382,14 +384,17 @@ export function createController(ctx, { onContributionInvite, canOfferContributi
   function deferReplayScan() {
     if (historyRequest?.silent) { historyRequest = null; nextReplayScan = 0; }
   }
-  async function backfillOne(official, connection) {
+  async function backfillOne(official) {
     const job = replayWork = new AbortController(), expected = who.id, round = replaySynced;
-    const timer = setTimeout(() => job.abort(), 15000);
-    const current = () => replayWork === job && !job.signal.aborted && who.id === expected
+    const timer = setTimeout(() => job.abort(), 25000);
+    const eligible = () => replayWork === job && who.id === expected
       && replaySynced === round && canBackfill();
+    const current = () => !job.signal.aborted && eligible();
+    let attempted = false;
     try {
-      const bytes = await transport.readReplay(connection, official.gameId, job.signal, current);
+      const bytes = await readOfficialReplay(official.gameId, job.signal, current);
       if (!bytes || !current()) return;
+      attempted = true;
       const opening = await readAppearanceReplay(bytes, expected, official, job.signal);
       if (!opening || !current()) return;
       const target = backfillTarget(official, records, matches, RECORD_LIMIT);
@@ -402,12 +407,12 @@ export function createController(ctx, { onContributionInvite, canOfferContributi
       const nextRecords = [...records, frame];
       const nextMatches = existing ? matches.map(row => row === existing ? match : row) : [...matches, match];
       if (save(nextRecords, nextMatches, true)) { records = nextRecords; matches = nextMatches; notify(); }
-    } catch {} // A failed lookup, read or parse is retried with a later scan.
+    } catch { attempted = true; } // A failed lookup, read or parse is retried with a later scan.
     finally {
       clearTimeout(timer);
       if (replayWork === job) {
-        // Keep the candidate if gameplay or a new cloud round interrupted this request.
-        if (canBackfill() && replaySynced === round) replayQueue.delete(official.gameId);
+        // Keep this candidate if the shared lookup clock deferred it.
+        if ((attempted || job.signal.aborted) && eligible()) replayQueue.delete(official.gameId);
         replayWork = null; nextReplayAt = Date.now() + REPLAY_INTERVAL;
       }
     }
@@ -416,11 +421,15 @@ export function createController(ctx, { onContributionInvite, canOfferContributi
     if (!replayWork && !historyRequest?.silent && !replayQueue.size && now < nextReplayScan) return;
     if (!canBackfill()) { deferReplayScan(); replayWork?.abort(); return; }
     if (replayWork || now < nextReplayAt || records.length >= RECORD_LIMIT) return;
-    const connection = replayConnection(ctx);
-    if (!connection) { nextReplayAt = now + REPLAY_INTERVAL; return; }
+    const wait = replayWait(ctx.window);
+    const proxy = read(() => ctx.game.getServerProxy());
+    if (wait || !proxy || proxy.IsOffline || !recordManager(ctx)) {
+      nextReplayAt = now + Math.max(wait, REPLAY_INTERVAL);
+      return;
+    }
     for (const [id, official] of replayQueue) {
       if (now - official.endedAt <= 8 * 86400000 && backfillTarget(official, records, matches, RECORD_LIMIT)) {
-        void backfillOne(official, connection);
+        void backfillOne(official);
         return;
       }
       replayQueue.delete(id);

@@ -1,4 +1,3 @@
-import { read } from '../../shared/info-runtime.js';
 import { sameSyncMatch } from '../../shared/match-sync-records.js';
 import { retainedScope } from './battle.js';
 import { sideOf } from './groups.js';
@@ -31,13 +30,5 @@ export function backfillTarget(official, records, matches, limit) {
   // Leave ambiguous legacy entries to the existing local history reconciliation.
   if (records.some(row => !linked.has(row.id) && nearby(row)) || matches.some(row => !row.gameId && nearby(row))) return null;
   return { id };
-}
-
-export function replayConnection(ctx) {
-  const login = ctx.native.manager('LoginManager', 'error', candidate => 'LoginUserName' in candidate);
-  const account = read(() => login.LoginUserName);
-  const area = Number(read(() => ctx.game.getClass('GameContext').ServerID));
-  if (typeof account !== 'string' || !account.trim() || !Number.isSafeInteger(area) || area <= 0) return null;
-  return { account, area };
 }
 

@@ -18,12 +18,6 @@ export function nextReplayDelay(win) {
   return replayWait(win) || interval();
 }
 
-// The clock is per browser origin and shared by all profiles and tabs.
-// Reserve the failure interval before sending, so closing a tab cannot reset it.
-export function replayFetch(win, url, options, lookup, current) {
-  return replayRequest(win,options.signal,lookup,current,() => win.fetch(url,options));
-}
-
 export function replayCooldown(win, after) {
   const at = Date.now(), storage = win.localStorage;
   const wait = /^\d+$/.test(after) ? at + Number(after) * 1000 : Date.parse(after);
@@ -32,6 +26,7 @@ export function replayCooldown(win, after) {
 }
 
 export async function replayRequest(win, signal, lookup, current, run) {
+  // This clock is shared across profiles and tabs. Reserve before sending.
   const request = async () => {
     const storage = win.localStorage;
     const now = Date.now();

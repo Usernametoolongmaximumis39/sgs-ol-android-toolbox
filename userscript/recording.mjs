@@ -6,11 +6,14 @@ import { Settings } from '@toolbox/src/core/storage.js';
 import { createController as createLedger } from '@toolbox/src/plugins/ledger/controller.js';
 import { JADE_SEAL, JADE_SHARDS } from '@toolbox/src/plugins/ledger/model.js';
 import { createController as createMatches } from '@toolbox/src/plugins/appearances/controller.js';
+import { fetchFile } from '@toolbox/src/plugins/poker-lobby/live/native-replay.js';
+import { canRequestReplay } from '@toolbox/src/plugins/poker-lobby/live/replay-clock.js';
 import { read } from '@toolbox/src/shared/safe-read.js';
 import { createRecordingCloud } from './recording-cloud.mjs';
 import { readyForRewards } from './lobby.mjs';
 import { createContributionDialogs } from './contribution-dialogs.mjs';
 import { withRemakeRoundId } from './recording-round-id.mjs';
+import { createCloudFetch } from './poker-cloud/network.mjs';
 
 const accountItems = new Map([[JADE_SEAL, '传世玉玺'], [JADE_SHARDS, '玉玺碎片'], [21356801, '绘卷毛笔'], [21337401, '秘钥']]);
 const seasonalItems = new Set(['祈福灯', '如意结']);
@@ -130,6 +133,8 @@ export function installMatchRecorder(runtime, cloud, battleTransport, beforeDial
   ctx.storage = new Settings(runtime.window.localStorage, 'sgsol-toolbox:remake-test:matches:');
   ctx.devAppearanceSync = cloud?.matches;
   const { window } = runtime;
+  const fetchReplayFile = cloud?.matches?.backfillReady && canRequestReplay(window) && createCloudFetch(runtime);
+  const replayContext = fetchReplayFile && { ...ctx, fetchReplayFile };
   const transport = battleTransport === undefined && window.location?.origin === 'https://web.sanguosha.com'
     ? { request: createBattleContribution(window) } : battleTransport?.(runtime);
   ctx.devBattleContribution = transport?.request;
@@ -138,6 +143,7 @@ export function installMatchRecorder(runtime, cloud, battleTransport, beforeDial
   const inLobby = () => readyForRewards(runtime);
   let dialogs, matches;
   matches = createMatches(ctx, {
+    readOfficialReplay: replayContext && ((gameId, signal, current) => fetchFile(replayContext, gameId, signal, current)),
     readRecordedNames: createRecordedNameIndex(runtime),
     canQueryHistory: id => dialogs && matches.contribution.settings().choice !== 'off'
       ? inLobby() : Boolean(cloud?.managed.available(id)),

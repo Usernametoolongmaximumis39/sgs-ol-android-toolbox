@@ -33,10 +33,6 @@ export function installRemoteCloud(runtime) {
     },
     matches: Object.assign((id, rows, signal, names, options) => request('syncMatches', id, [rows, names, options], signal), {
       available, cacheKey, localBackup: true, backfillReady: id => forAccount(id) && view.caughtUp,
-      async readReplay(connection, gameId, signal, current) {
-        const bytes = await request('readReplay', account().id, [connection, gameId], signal);
-        return current() && bytes ? Uint8Array.from(runtime.window.atob(bytes), char => char.charCodeAt(0)) : null;
-      },
     }),
   };
 }

@@ -5,6 +5,7 @@ import { ResourceScope } from '../shared/core/resources.js';
 import { expand, unwrap } from '../shared/shared/replay-file.js';
 import { recordingId, settlementId } from '../shared/plugins/poker-lobby/recording-id.js';
 import { replayRequest, replayWait } from '../shared/plugins/poker-lobby/live/replay-clock.js';
+import { fetchFile } from '../shared/plugins/poker-lobby/live/native-replay.js';
 import { createDelivery } from '../userscript/poker-cloud/delivery.mjs';
 
 const game = '18446744073709551615';
@@ -87,7 +88,7 @@ function fixture(t, options = {}) {
   const queue = createDelivery(ctx,token,account.id,channel,() => true,
     m => messages.push(m),m => progress.push(m),n => quotas.push(n));
   t.after(() => scope.dispose());
-  return { win, scope, queue, calls, storage, account, messages, progress, quotas, state };
+  return { win, scope, ctx, proxy, queue, calls, storage, account, messages, progress, quotas, state };
 }
 
 test('remake uses its native seven-day replay callback for the current login only', async t => {
@@ -100,6 +101,38 @@ test('remake uses its native seven-day replay callback for the current login onl
     assert.ok(!f.calls.some(row => String(row[1]).includes(owner + '_')));
     f.scope.dispose();
   }
+});
+
+test('current remake uses RequestRecord on its native receiver even when the seven-day UI method exists', async t => {
+  const f = fixture(t);
+  const manager = {
+    RequestRecord(requested, owner, finish) {
+      assert.equal(this, manager);
+      f.calls.push(['lookup', requested]);
+      queueMicrotask(() => finish.call(owner, { code: '0', data: { record_url: url } }, requested));
+    },
+    GetSevenDayRecordFromPhp() { assert.fail('the UI wrapper requires its native receiver'); },
+  };
+  f.proxy._events.close.caller = manager;
+  await f.queue.sync();
+  assert.deepEqual(f.calls.map(c => c[0]), ['status', 'lookup', 'get', 'link', 'upload']);
+  assert.equal(f.calls[1][1], game);
+});
+
+test('battle history uses the same ticket and replay clock through the scoped file transport', async t => {
+  const f = fixture(t);
+  f.win.fetch = () => assert.fail('history should use the configured download transport');
+  f.ctx.fetchReplayFile = async (address, options) => {
+    assert.equal(address, url);
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'error');
+    f.calls.push(['history get']);
+    return new Response(Uint8Array.of(23));
+  };
+  const download = () => fetchFile(f.ctx, game, f.scope.signal, () => true);
+  assert.deepEqual(await download(), Uint8Array.of(23));
+  assert.equal(await download(), undefined);
+  assert.deepEqual(f.calls, [['lookup', game], ['history get']]);
 });
 
 test('Conch downloads and validates the signed-in seat, then links and uploads original bytes', async t => {
@@ -238,7 +271,7 @@ test('native metadata 405 is observed even without HTTP event listeners and the 
   }
   const original = HttpRequest.prototype.send;
   const f = fixture(t, {lookup(win,finish,requested) {
-    new win.Laya.HttpRequest().send('https://ol-video.sanguosha.com/api/video/getRecord?gameid='+requested);
+    new win.Laya.HttpRequest().send('https://ol-video.sanguosha.com/api/video/getRecord?pw=fixture');
     finish(null,requested);
   }});
   f.win.Laya = {HttpRequest};

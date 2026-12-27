@@ -63,14 +63,6 @@ export function createAndroidRecordingCloud(window, bridge, send) {
     readLedger: usingAccount(id => cloud.ledger.readHistory(id)),
     exchangeLedger: usingAccount((id, [data], signal) => cloud.ledger.exchange(id, data, signal)),
     syncMatches: usingAccount((id, [rows, names, options], signal) => cloud.matches(id, rows, signal, names, options)),
-    readReplay: usingAccount(async (id, [connection, gameId], signal) => {
-      const current = () => id === account.id && !signal.aborted;
-      const bytes = await cloud.matches.readReplay(connection, gameId, signal, current);
-      if (!bytes || !current()) return null;
-      let binary = '';
-      for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-      return window.btoa(binary);
-    }),
   });
 
   function publish(detail) {
