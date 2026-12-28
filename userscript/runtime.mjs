@@ -3,8 +3,11 @@ import { createGameAdapter } from '@toolbox/src/core/game.js';
 import { REVEAL_COLUMN_LEVELS, REVEAL_OPACITY_LEVELS } from '@toolbox/src/shared/card-reveals.js';
 
 export const controls = [
-  ['牌局', [['knownHands', '明牌'], ['cardSources', '手牌来源'], ['handGroups', '理牌分组'], ['deckHistory', '牌堆与弃牌'], ['skillCounts', '技能次数'], ['handSort', '整牌'], ['pokerRecorder', '三国斗地主记牌'], ['peixiuAssist', '裴秀辅助'],
-    ['zhuohunAssist', '魔张飞辅助'], ['quanyuAssist', '魔孙权辅助'], ['xushaoAssist', '许劭辅助'], ['jiyuAssist', '济宇辅助']]],
+  ['牌局', [['knownHands', '明牌'], ['cardSources', '手牌来源'], ['handGroups', '理牌分组'], ['deckHistory', '牌堆与弃牌'], ['skillCounts', '技能次数'], ['handSort', '整牌'], ['countdown', '出牌读秒'],
+    ['blockBattleEffects', '屏蔽对局特效'], ['blockSkinEffects', '屏蔽皮肤动效'], ['blockHitEffects', '屏蔽震动与老仙'],
+    ['pokerRecorder', '三国斗地主记牌'], ['peixiuAssist', '裴秀辅助'],
+    ['zhuohunAssist', '魔张飞辅助'], ['quanyuAssist', '魔孙权辅助'], ['xushaoAssist', '许劭辅助'], ['jiyuAssist', '济宇辅助'],
+    ['sunhanhuaAssist', '孙寒华辅助'], ['wangmingshanAssist', '王明山辅助'], ['quandaoCount', '权道数量'], ['tianshuAssist', '天书辅助']]],
   ['大厅', [['blockSplash', '屏蔽开屏广告'], ['blockBanners', '屏蔽首页横幅'], ['blockEdict', '屏蔽全服诏令'], ['blockBroadcast', '屏蔽出货弹幕'], ['blockBadges', '屏蔽红点'], ['autoClaim', '自动领取']]],
   ['山河图', [['shanheGeneral', '预判换将卡'], ['shanheNodes', '节点信息']]],
   ['外观', [['unlockFifthGradeEffects', '本地解锁五阶特效']]],
@@ -13,7 +16,11 @@ export const controls = [
 const defaults = Object.fromEntries(controls.flatMap(([, options]) => options.map(([key]) => [key, true])));
 defaults.autoClaim = false;
 defaults.unlockFifthGradeEffects = false;
+defaults.blockBattleEffects = false;
+defaults.blockSkinEffects = false;
+defaults.blockHitEffects = false;
 defaults.orbPreview = true;
+defaults.tianshuGuide = true;
 // Preserve the remake's single scrollable row and fully opaque card faces.
 export const revealOptions = [
   ['revealColumns', '每行张数', REVEAL_COLUMN_LEVELS, 5],
@@ -104,6 +111,7 @@ export function createRuntime(window, settings) {
     scene: () => currentScene(window),
     enabled: settings.enabled,
     setting: settings.get,
+    setSetting: settings.set,
     onSettings: listener => scope.add(settings.listen(listener)),
     cleanup: disposer => scope.add(disposer),
     on(target, event, listener) {
