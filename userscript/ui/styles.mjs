@@ -353,6 +353,12 @@ export const panelCss = `
   .appearance-restore { width: 100%; border-color: var(--danger); color: var(--danger); }
   .appearance-restore svg { color: currentColor; }
   .native-status { color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+  .cross-picker { display: grid; gap: 8px; min-width: 0; }
+  .cross-search { width: 100%; min-height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--text); }
+  .cross-list { display: grid; gap: 6px; max-height: 240px; overflow: auto; }
+  .cross-row { display: grid; gap: 2px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); text-align: left; }
+  .cross-name { font-weight: 600; }
+  .cross-actions { display: flex; justify-content: flex-end; }
 
   .reveal-options { display: grid; gap: 6px; }
   .reveal-option { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 10px; }

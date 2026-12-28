@@ -49,6 +49,13 @@ const appearance = {
   open(key) { send('appearance', key); return false; },
   toggleDynamic: () => send('dynamic'),
   restore: () => send('restoreAppearance'),
+  cross: {
+    snapshot: () => state.appearance?.overseas ?? {},
+    open(source, slot) { send('crossOpen', source, slot); return Promise.resolve(state.appearance?.overseas?.picker ?? { loading: true, rows: [] }); },
+    search(query) { send('crossSearch', query); return Promise.resolve(state.appearance?.overseas?.picker ?? { loading: true, rows: [] }); },
+    choose(entry) { send('crossChoose', entry); return Promise.resolve(false); },
+    close() { send('crossClose'); },
+  },
 };
 const ledger = { ...makeSubscription('ledger'), summary: () => state.ledger, view: () => state.ledgerDetails,
   available: () => state.cloudLedger, uploadLedger: recording.uploadLedger };

@@ -193,6 +193,7 @@ export function installAppearanceRenderer(runtime, game, current) {
     if (selfSeat() !== seat || avatar.GeneralCard !== state.general || state.general.IsShibing) return null;
     const choices = current();
     const [equippedId, , , , equippedForm] = state.nativeArgs;
+    if (choices?.crossSkins?.[state.id]) return null;
     const selected = choices?.skins?.[state.id];
     if (selected) {
       const dynamic = selected.dynamic && (choices.unlockDynamic || selected.nativeDynamic === true
@@ -311,7 +312,7 @@ export function installAppearanceRenderer(runtime, game, current) {
             && transition.owns(this)) return drawSkin(this, apply, args, state.applied);
         const [oldId, , , , oldForm] = state.nativeArgs;
         state.nativeArgs = args;
-        if (current()?.skins?.[state.id]) {
+        if (current()?.skins?.[state.id] && !current()?.crossSkins?.[state.id]) {
           const form = args[4];
           if (state.forms && oldId === args[0] && form !== oldForm && Number.isInteger(form)
               && form > 0 && form <= state.forms.count && (!oldId || oldId === state.applied?.id)) {
@@ -379,7 +380,7 @@ export function installAppearanceRenderer(runtime, game, current) {
       cardBack = choices?.back;
       refreshCards(ui, seat);
     }
-    if (choices?.skins || choices?.unlockDynamic || avatars.size) {
+    if (choices?.skins || choices?.crossSkins || choices?.unlockDynamic || avatars.size) {
       updateAvatar(ui.SeatAvatar ?? ui.seatAvatar, seat.General, seat.GeneralId, seat.SkinItemID);
       updateAvatar(ui.seatAvatarFu, seat.General2, seat.General2Id, seat.SkinItem2ID);
     }
