@@ -38,7 +38,8 @@ function setup() {
       return 'window.starts++; window.SgsRemakeToolboxTest={ dispose(){window.stops++; delete window.SgsRemakeToolboxTest;} };/* SGS4399_TOOLBOX_END */';
     },
     setTimeout: fn => fn(),
-    setInterval(fn) { assert.equal(tick, undefined); tick = fn; },
+    setInterval(fn, ms) { tick = fn; win.poll = ms; return 1; },
+    clearInterval() {},
   };
   win.window = win;
   runInNewContext(loader.text, win);
@@ -58,6 +59,7 @@ test('Login, switch, logout, reconnect and denial gate even an unchanged signed 
   win.grant = win.code;
   tick(); tick();
   assert.equal(win.starts, 1);
+  assert.equal(win.poll, 1200);
   self.ClientId = 20;
   tick();
   assert.equal(win.stops, 1);

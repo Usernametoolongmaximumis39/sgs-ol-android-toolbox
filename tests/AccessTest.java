@@ -74,7 +74,8 @@ public final class AccessTest {
             if (r<2) throw new IOException("origin unavailable");
             return source.get(r,file,limit);
         };
-        reject(()->ReleaseFeed.fetch(release.payload,null,true,mirrorOnly));
+        check(ReleaseFeed.fetch(release.payload,null,true,mirrorOnly).payload.sha.equals(release.payload.sha),
+            "signed mirror fallback after origin failure");
         check(ReleaseFeed.fetch(release.payload,null,true,source).payload.sha.equals(release.payload.sha),"full verification");
     }
 

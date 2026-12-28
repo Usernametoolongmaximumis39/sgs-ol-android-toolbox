@@ -22,14 +22,16 @@ public final class ReleaseFeed {
     private static final String CDN_PATH = "/gh/"+REPO+"@main/release/";
     private static final String[] BASE = { RAW, API, "https://fastly.jsdelivr.net"+CDN_PATH,
         "https://cdn.jsdelivr.net"+CDN_PATH, "https://ghfast.top/"+RAW, "https://gh-proxy.com/"+RAW,
-        "https://gcore.jsdelivr.net"+CDN_PATH, "https://testingcf.jsdelivr.net"+CDN_PATH, "https://ghproxy.net/"+RAW, "https://gh.monlor.com/"+RAW };
+        "https://gcore.jsdelivr.net"+CDN_PATH, "https://testingcf.jsdelivr.net"+CDN_PATH, "https://ghproxy.net/"+RAW, "https://gh.monlor.com/"+RAW,
+        "https://cdn.jsdmirror.com"+CDN_PATH, "https://jsd.onmicrosoft.cn"+CDN_PATH };
     private static final String[] ROUTES = {"GitHub Raw","GitHub API","Fastly jsDelivr","jsDelivr","ghfast.top","gh-proxy.com",
-        "Gcore jsDelivr","Cloudflare jsDelivr","ghproxy.net","gh.monlor.com"};
+        "Gcore jsDelivr","Cloudflare jsDelivr","ghproxy.net","gh.monlor.com","jsDelivr 镜像","Cloudflare 国内镜像"};
     // A fresh GitHub response can confirm a cached signature. CDN manifests
     // are only hints. Keep the original Raw address as the last retry.
     // Include a mirror in the first four attempts even with both system and
     // direct transports. A blocked GitHub host must not fill every slot.
-    private static final int[] MANIFESTS = {1,5,0,2,9,8,6,4,3,7,0}, FILES = {2,5,1,9,8,6,4,3,7,0};
+    private static final int[] MANIFESTS = {1,5,0,2,10,11,9,8,6,4,3,7,0}, FILES = {2,10,5,11,1,9,8,6,4,3,7,0};
+    private static volatile int preferred = -1;
     private static final int RANGE_THRESHOLD = 512 * 1024, PARTS = 4;
     private static final String PREFIX = "SGS4399-TOOLBOX-1:";
     static final String UPDATE_SPKI = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqAGO0x6fMdtt0UOf1DhmlnvhMqsZHpnLqjY3qcDlogzY/9J+Pi6xdvatCZZPlD7y4q0FGAmDB2iQazrNwrtC1tAzwMXvGzoyEQGPP/Wzs1wwhJAUHU2O+WFYQK6yxqz5uCh6nWz6uOfL+NB4ypCIcXVGzAEm4CSisuKTbHWrVJAnwXywFDftCUuS5Fv9eLXcjVlOrGxpAxTh0aQ5E0tJMon5Jk+G7fLN3cCpAxiQ8iqcxgr6Ib/xuRENgCY9/qhu+ZOXgRTG+JvuOjq3S88Lo2vfDwf6ngA3XGIa3cEtcfGTYEtE3SvmiU2QrwNBPw68ApxI22eRhSRgpNf7hKHFAwIDAQAB";
@@ -112,10 +114,39 @@ public final class ReleaseFeed {
 
     // Only translate the three anonymous, fixed release paths. In particular, no query,
     // signed redirect, account identifier or arbitrary input can reach a public node.
+    static int preferredRoute() { return preferred; }
+    static void preferRoute(int route) { if (route>=0 && route<routeCount()) preferred=route; }
+    static void resetPreferredRoute() { preferred=-1; }
+    static int routeCount() { return BASE.length+(customBase()!=null?1:0); }
+    static String routeName(int route) {
+        if (route>=0 && route<ROUTES.length) return ROUTES[route];
+        return route==BASE.length && customBase()!=null ? "自定义加速" : "线路"+route;
+    }
+    // Optional HTTPS prefix. Users paste the directory that already contains the
+    // three public release files, for example a personal ghproxy or jsDelivr path.
+    static String customBase() {
+        String raw=System.getProperty("sgsol.github.mirror");
+        if (raw==null || raw.trim().isEmpty()) raw=System.getenv("SGSOL_GITHUB_MIRROR");
+        if (raw==null) return null;
+        raw=raw.trim();
+        try {
+            URI uri=URI.create(raw);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost()==null || uri.getUserInfo()!=null
+                    || uri.getQuery()!=null || uri.getFragment()!=null || (uri.getPort()!=-1 && uri.getPort()!=443))
+                return null;
+            String path=uri.getPath()==null || uri.getPath().isEmpty() ? "/" : uri.getPath();
+            if (path.contains("..") || path.contains("\\")) return null;
+            if (!path.endsWith("/")) path+="/";
+            return "https://"+uri.getHost().toLowerCase(Locale.ROOT)+path;
+        } catch (IllegalArgumentException invalid) { return null; }
+    }
+
     static String address(int route,String file) throws IOException {
-        check(route>=0 && route<BASE.length && (FILE.equals(file) || (FILE+".sig").equals(file) ||
-            "update.json".equals(file)), "无效的更新地址");
-        return BASE[route]+file+(route==1?"?ref=main":"");
+        check(FILE.equals(file) || (FILE+".sig").equals(file) || "update.json".equals(file), "无效的更新地址");
+        if (route>=0 && route<BASE.length) return BASE[route]+file+(route==1?"?ref=main":"");
+        String custom=customBase();
+        check(route==BASE.length && custom!=null, "无效的更新地址");
+        return custom+file;
     }
 
     private static final Pattern TUNNEL=Pattern.compile(
@@ -162,7 +193,7 @@ public final class ReleaseFeed {
             if(setting(System.getenv(),"HTTPS_PROXY")!=null || setting(System.getenv(),"HTTP_PROXY")!=null ||
                 setting(System.getenv(),"ALL_PROXY")!=null)return true;
             FutureTask<Boolean> scan=new FutureTask<>(()->{
-                for(int route:FILES)if(systemProxy(URI.create(address(route,FILE))))return true;
+                for(int route:fileRoutes())if(systemProxy(URI.create(address(route,FILE))))return true;
                 return false;
             });
             Thread t=new Thread(scan,"Toolbox-GitHub-PAC");t.setDaemon(true);t.start();
@@ -190,7 +221,8 @@ public final class ReleaseFeed {
 
         // No earlier node (or signature request) can exhaust the next one's budget.
         private static int budget(int route,boolean script){
-            return script?(route==0?25000:9000):route==0?3500:2500;
+            boolean official=route<=1;
+            return script?(official?25000:12000):official?4500:4000;
         }
         private static int remaining(long deadline) throws IOException {
             long ms=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
@@ -202,8 +234,9 @@ public final class ReleaseFeed {
             int timeout=remaining(deadline);
             HttpsURLConnection c=opener.connect(URI.create(address(route,file)));
             c.setUseCaches(false); c.setInstanceFollowRedirects(false);
-            c.setConnectTimeout(Math.min(timeout,route==0?5000:2500));
-            c.setReadTimeout(Math.min(timeout,route==0?9000:3500));
+            boolean official=route<=1;
+            c.setConnectTimeout(Math.min(timeout,official?5000:3500));
+            c.setReadTimeout(Math.min(timeout,official?9000:5000));
             c.setRequestProperty("User-Agent","SgsOlToolbox-Update/3");
             c.setRequestProperty("Cache-Control","no-cache");
             c.setRequestProperty("Accept-Encoding","identity");
@@ -302,7 +335,23 @@ public final class ReleaseFeed {
         final Source source;
         final int route,path;
         Candidate(Source source,int route,int path){this.source=source;this.route=route;this.path=path;}
-        String via(){return ROUTES[route]+(path==0?"":" · 直连");}
+        String via(){return routeName(route)+(path==0?"":" · 直连");}
+    }
+    private static int[] fileRoutes() {
+        return withMemory(FILES,true);
+    }
+    // Manifests stay origin-first so a cached signature can still be confirmed
+    // by GitHub. The large script download prefers the last working mirror.
+    private static int[] withMemory(int[] routes,boolean preferLast) {
+        List<Integer> order=new ArrayList<>();
+        int custom=customBase()!=null?BASE.length:-1;
+        if(preferLast && preferred>=0 && preferred<routeCount() && (routes.length==0 || routes[0]!=preferred))
+            order.add(preferred);
+        for(int route:routes) order.add(route);
+        if(custom>=0 && !order.contains(custom)) order.add(custom);
+        int[] result=new int[order.size()];
+        for(int i=0;i<order.size();i++) result[i]=order.get(i);
+        return result;
     }
     private static List<Candidate> plan(Source[] paths,int[] routes){
         List<Candidate> result=new ArrayList<>();
@@ -386,9 +435,26 @@ public final class ReleaseFeed {
         return fetch(builtIn,saved,false,paths);
     }
     static Release fetch(Payload builtIn,Release saved,boolean requireOrigin,Source... paths) throws Exception {
+        try {
+            return fetchOnce(builtIn,saved,requireOrigin,paths);
+        } catch(InterruptedException e){throw e;}
+          catch(Exception originFailed){
+            if(!requireOrigin) throw originFailed;
+            // Official GitHub is preferred for freshness, but a publisher-signed
+            // mirror copy is enough when the origin is blocked. Version floors
+            // still reject anything older than the APK or the saved cache.
+            try { return fetchOnce(builtIn,saved,false,paths); }
+            catch(InterruptedException e){throw e;}
+            catch(Exception mirrorFailed){
+                originFailed.addSuppressed(mirrorFailed);
+                throw originFailed;
+            }
+        }
+    }
+    private static Release fetchOnce(Payload builtIn,Release saved,boolean requireOrigin,Source... paths) throws Exception {
         StringBuilder errors=new StringBuilder();
         Set<String> attempted=new HashSet<>();
-        List<Candidate> manifests=plan(paths,requireOrigin ? new int[]{1,0,0} : MANIFESTS);
+        List<Candidate> manifests=plan(paths,requireOrigin ? new int[]{1,0,0} : withMemory(MANIFESTS,false));
         while(!manifests.isEmpty()){
             if(Thread.currentThread().isInterrupted())throw new InterruptedException();
             int route=manifests.get(0).route;
@@ -398,17 +464,17 @@ public final class ReleaseFeed {
                 Manifest m=result.value;
                 route=result.route;
                 if(route<2 && saved!=null && m.sha.equals(saved.payload.sha)){
-                    saved.via=result.via; return saved;
+                    saved.via=result.via; preferRoute(result.route); return saved;
                 }
                 // Mirror metadata cannot confirm the cache or authorize code.
                 // A changed branch gets a fresh attempt for each distinct identity.
                 if(!attempted.add(m.version+"/"+m.sha+"/"+m.length))continue;
-                Result<byte[]> script=first(plan(paths,FILES),true,(source,r)->{
+                Result<byte[]> script=first(plan(paths,withMemory(FILES,true)),true,(source,r)->{
                     byte[] js=source.script(r,m.length,m.sha);
                     check(js.length==m.length && digest(js).equals(m.sha),"脚本大小或摘要不匹配");
                     return js;
                 });
-                Result<Release> signed=first(plan(paths,FILES),false,(source,r)->{
+                Result<Release> signed=first(plan(paths,withMemory(FILES,true)),false,(source,r)->{
                     byte[] head=source.get(r,FILE+".sig",1024);
                     check(head.length>1 && head.length<1024 && head[head.length-1]==10,"签名文件不匹配");
                     byte[] js=script.value;
@@ -419,14 +485,15 @@ public final class ReleaseFeed {
                     return release;
                 });
                 signed.value.via=script.via;
+                preferRoute(script.route);
                 return signed.value;
             } catch(InterruptedException e){throw e;}
               catch(Exception e){failure(errors,route,e);}
         }
-        throw new IOException("GitHub 脚本更新失败（"+errors+"）");
+        throw new IOException((requireOrigin?"GitHub 官方线路不可用":"GitHub 官方与加速线路均不可用")+"（"+errors+"）");
     }
     private static void failure(StringBuilder errors,int route,Exception e) {
         if(errors.length()>0)errors.append(" / ");
-        errors.append(ROUTES[route]).append(" ").append(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
+        errors.append(routeName(route)).append(" ").append(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
     }
 }
