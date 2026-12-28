@@ -28,7 +28,8 @@ const PAGES = [
     tabs: [['ledger', '账本'], ['matches', '战绩'], ['sync', '云同步'], ['settings', '设置']] },
 ];
 // Anything else in the 牌局 group lands under 武将, so new switches stay reachable.
-const DISPLAY_KEYS = ['knownHands', 'cardSources', 'handGroups', 'deckHistory', 'skillCounts', 'handSort'];
+const DISPLAY_KEYS = ['knownHands', 'cardSources', 'handGroups', 'deckHistory', 'skillCounts', 'handSort', 'countdown',
+  'blockBattleEffects', 'blockSkinEffects', 'blockHitEffects'];
 const POKER_KEYS = ['pokerRecorder'];
 
 function readJson(window, key) {

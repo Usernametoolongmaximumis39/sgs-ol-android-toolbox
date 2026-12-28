@@ -3,7 +3,9 @@ import { createStableAttack } from '@toolbox/src/core/stable-attack.js';
 import { read } from '@toolbox/src/shared/safe-read.js';
 import { CARD_JOURNAL_EVENTS, cardIds, initialState, metadata, reduceLive } from '@toolbox/src/plugins/cards/model.js';
 import { createSkillCounts } from '@toolbox/src/plugins/cards/skill-counts.js';
+import { createCountdowns } from '@toolbox/src/plugins/cards/countdowns.js';
 import { isNativePokerTable } from '@toolbox/src/shared/poker-table-mode.js';
+import { createRemakeNativeTheme } from './native-theme.mjs';
 import { projectCardMessage } from './cards/packets.mjs';
 import { createCardPresentation } from './cards/presentation.mjs';
 import { exceedsPublicHand, reconcilePublicHands } from './cards/public-hands.mjs';
@@ -99,9 +101,11 @@ export function installCards(runtime) {
   const tags = createSourceTags(sourceContext, null, source);
   const presentation = createCardPresentation(runtime, getMeta, () => state, readCount, source, getRemainingSlash);
   const handSort = createHandSort(runtime);
+  const nativeTheme = createRemakeNativeTheme();
   const skillCounts = createSkillCounts({ window, game: { getScene: () => scene }, ui: {
     nativeTheme: { palette: { accent: '#ffe197', muted: '#ded4bc', bg: '#312315' }, watch: () => () => {} },
   } });
+  const countdowns = createCountdowns({ window, ui: { nativeTheme } });
 
   function addEvent(type, payload) {
     stableAttack.observe(type, payload);
@@ -120,6 +124,7 @@ export function installCards(runtime) {
     metadataReady = false;
     nextMetadataAttempt = 0;
     skillCounts.clear();
+    countdowns.clear();
     presentation.reset();
   }
 
@@ -214,6 +219,8 @@ export function installCards(runtime) {
     if (active) tags.update(active.SelfSeatUi, state);
     else tags.clear();
     skillCounts.update(active?.SelfSeatUi, state, Boolean(active && runtime.enabled('skillCounts')));
+    const seats = active ? [...new Set([active.SelfSeatUi, ...(active.seatContainer?.seatUIs ?? [])].filter(Boolean))] : [];
+    countdowns.update(seats, Boolean(active && runtime.enabled('countdown')));
   }
 
   // Reduce packets immediately, but sample native UI only once per frame.
@@ -243,6 +250,7 @@ export function installCards(runtime) {
     tags.dispose();
     handSort.dispose();
     skillCounts.dispose();
+    countdowns.dispose();
   });
   sync();
   return { getRemainingSlash };

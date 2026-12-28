@@ -10,11 +10,13 @@ import { installShanhe } from './shanhe.mjs';
 import { installLegacyCards } from './legacy-cards.mjs';
 import { installAppearance } from './appearance.mjs';
 import { installGradeEffects } from './grade-effects.mjs';
+import { installBattleEffects } from './effects.mjs';
 import { createRuntime, createSettings, gameReady } from './runtime.mjs';
 
 const modules = [
   ['卡牌', installCards], ['三国斗地主', installPoker], ['大厅', installRemakeLobby], ['山河图', installShanhe],
-  ['裴秀辅助', installPeixiu], ['武将辅助', installHeroAssist], ['云端玄算', installPokerCloud], ['云同步'], ['账本记录', installLedgerRecorder], ['战绩记录'],
+  ['裴秀辅助', installPeixiu], ['武将辅助', installHeroAssist], ['对局特效', installBattleEffects],
+  ['云端玄算', installPokerCloud], ['云同步'], ['账本记录', installLedgerRecorder], ['战绩记录'],
 ];
 
 function installRemakeLobby(runtime) {

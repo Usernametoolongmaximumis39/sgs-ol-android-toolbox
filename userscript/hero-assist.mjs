@@ -3,17 +3,23 @@ import { cardPacketWrappers } from '@toolbox/src/shared/card-packet-fields.js';
 import { read } from '@toolbox/src/shared/safe-read.js';
 import { isNativePokerTable } from '@toolbox/src/shared/poker-table-mode.js';
 import { createJiyuDisplay } from '@toolbox/src/plugins/play-assist/jiyu.js';
+import { createQuandaoDisplay } from '@toolbox/src/plugins/play-assist/quandao.js';
+import { createWangmingshanDisplay } from '@toolbox/src/plugins/play-assist/wangmingshan.js';
+import { bindCailianEquipment, createCailianDisplay } from '@toolbox/src/plugins/play-assist/sunhanhua.js';
+import { createTianshuDisplay } from '@toolbox/src/plugins/play-assist/tianshu.js';
 import { projectCardMessage } from './cards/packets.mjs';
 import { createZhuohunDisplay } from './hero-assist/zhuohun.mjs';
 import { createQuanyuDisplay } from './hero-assist/quanyu.mjs';
 import { createXushaoAssist } from './hero-assist/xushao.mjs';
+import { createRemakeNativeTheme } from './native-theme.mjs';
 
 const messages = [
   'MsgGameTurnNtf', 'GsCGamephaseNtf', 'GsCUpdateHpNtf', 'GsCUpdateRoleDataExNtf',
   'MsgReconnectGame', 'MsgGameOver', 'MsgGameRoundNtf', 'GsCStartGameRep',
   'ClientLeavetableRep', 'ClientLoginRep',
 ];
-const settings = new Set(['zhuohunAssist', 'quanyuAssist', 'xushaoAssist', 'jiyuAssist']);
+const settings = new Set(['zhuohunAssist', 'quanyuAssist', 'xushaoAssist', 'jiyuAssist',
+  'sunhanhuaAssist', 'wangmingshanAssist', 'quandaoCount', 'tianshuAssist']);
 
 function packetReader(packet) {
   const sources = [packet];
@@ -61,8 +67,24 @@ export function installHeroAssist(runtime) {
   const quanyu = createQuanyuDisplay(window);
   // The remake uses IsSeatState to lay out text inside the portrait.
   const jiyu = createJiyuDisplay({ getScene: runtime.scene }, seatUIs, { portraitState: true });
+  const quandao = createQuandaoDisplay();
+  const wangmingshan = createWangmingshanDisplay();
+  const cailian = createCailianDisplay();
+  const tianshu = createTianshuDisplay({
+    window,
+    scope,
+    game: { getDispatcher: () => runtime.dispatcher },
+    ui: { nativeTheme: createRemakeNativeTheme() },
+    settings: {
+      get: (key, fallback) => {
+        const value = runtime.setting(key);
+        return value === undefined ? fallback : value;
+      },
+      set: (key, value) => runtime.setSetting(key, value),
+    },
+  });
   const errors = new Map(), listeners = [];
-  let scene, self, seat, endedScene, proxy, offFrame, resuming = false;
+  let scene, self, seat, endedScene, proxy, offFrame, resuming = false, releaseCailian;
 
   function report(name, error) {
     const message = String(error?.message ?? error);
@@ -81,6 +103,12 @@ export function installHeroAssist(runtime) {
     xushao.clear();
     jiyu.reset();
     jiyu.clear();
+    quandao.clear();
+    wangmingshan.clear();
+    cailian.clear();
+    tianshu.clear();
+    releaseCailian?.();
+    releaseCailian = undefined;
     resuming = false;
   }
 
@@ -101,6 +129,7 @@ export function installHeroAssist(runtime) {
     clear();
     scene = next; self = nextSelf; seat = nextSeat;
     if (!scene) { offFrame = null; return; }
+    if (self) releaseCailian = bindCailianEquipment(scope, self, () => permitted() && runtime.enabled('sunhanhuaAssist'));
     const ged = scene.ged || runtime.dispatcher;
     const subscriptions = ['OPEN_WINDOW', 'OPENED_WINDOW', 'UPDATE_WINDOW', 'windowClosed']
       .map(type => runtime.on(ged, type, xushao.onWindow));
@@ -119,6 +148,7 @@ export function installHeroAssist(runtime) {
       permitted(scene, true) && runtime.enabled('jiyuAssist')), jiyu.clear);
     if (!permitted(scene)) {
       zhuohun.hide(); quanyu.hide(); xushao.clear();
+      quandao.clear(); wangmingshan.clear(); cailian.clear(); tianshu.clear();
       return;
     }
     const seats = seatUIs(scene, self), operate = canOperate(scene);
@@ -129,6 +159,10 @@ export function installHeroAssist(runtime) {
       } else quanyu.hide();
     }, quanyu.hide);
     safe('许劭辅助', () => xushao.update(operate && runtime.enabled('xushaoAssist') ? scene : null), xushao.clear);
+    safe('权道数量', () => quandao.update(self, runtime.enabled('quandaoCount') && operate), quandao.clear);
+    safe('王明山辅助', () => wangmingshan.update(operate && runtime.enabled('wangmingshanAssist') ? self : null), wangmingshan.clear);
+    safe('孙寒华辅助', () => cailian.update(operate && runtime.enabled('sunhanhuaAssist') ? self : null), cailian.clear);
+    safe('天书辅助', () => tianshu.update(scene, self, runtime.enabled('tianshuAssist') && operate), tianshu.clear);
   }
 
   let renderFrame;

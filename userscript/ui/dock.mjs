@@ -4,8 +4,10 @@ import { stateMark } from './features.mjs';
 // Two-character names fit a 64px cell. The full name stays in the accessible label.
 const SHORT_LABELS = {
   knownHands: '明牌', cardSources: '来源', handGroups: '分组', deckHistory: '牌堆', skillCounts: '次数',
-  handSort: '整牌', pokerRecorder: '记牌', peixiuAssist: '裴秀', zhuohunAssist: '张飞', quanyuAssist: '孙权',
-  xushaoAssist: '许劭', jiyuAssist: '济宇', shanheGeneral: '换将', shanheNodes: '节点',
+  handSort: '整牌', countdown: '读秒', blockBattleEffects: '特效', blockSkinEffects: '皮肤', blockHitEffects: '震动',
+  pokerRecorder: '记牌', peixiuAssist: '裴秀', zhuohunAssist: '张飞', quanyuAssist: '孙权',
+  xushaoAssist: '许劭', jiyuAssist: '济宇', sunhanhuaAssist: '寒华', wangmingshanAssist: '明山',
+  quandaoCount: '权道', tianshuAssist: '天书', shanheGeneral: '换将', shanheNodes: '节点',
 };
 
 export function mountDock(element, settings, { names, pokerCloud, openPanel, resized }) {
