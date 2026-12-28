@@ -48,6 +48,21 @@ public final class AccessServer {
     static AccessServer check(String device,String code) throws IOException {
         if (!device.matches("[0-9a-f]{64}") || !(code.isEmpty() || validCode(code)))
             throw new IOException("工具箱核验标识无效");
+        IOException last=null;
+        for (int attempt=0; attempt<2; attempt++) {
+            try { return exchange(device,code); }
+            catch (IOException unavailable) {
+                last=unavailable;
+                if (attempt==0) try { Thread.sleep(400); } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw unavailable;
+                }
+            }
+        }
+        throw last;
+    }
+
+    private static AccessServer exchange(String device,String code) throws IOException {
         String nonce=randomHex(16);
         byte[] body=("{\"device\":\""+device+"\",\"code\":\""+code+"\",\"nonce\":\""+nonce+"\"}")
             .getBytes(StandardCharsets.US_ASCII);
@@ -56,7 +71,7 @@ public final class AccessServer {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setConnectTimeout(6000);
-            connection.setReadTimeout(6000);
+            connection.setReadTimeout(8000);
             connection.setRequestMethod("POST");
             connection.setRequestProperty("Content-Type","application/json");
             connection.setRequestProperty("Cache-Control","no-store");

@@ -158,7 +158,7 @@ internal static class ProgramUpdateTest
                     return asset;
                 }, (url, first, last, output, bypass, stop) =>
                 {
-                    Assert(url == "https://ghfast.top/" + Url);
+                    Assert(url == "https://gh.monlor.com/" + Url);
                     startedDownload.Set();
                     Serve(url, first, last, output, stop);
                 });
@@ -174,11 +174,11 @@ internal static class ProgramUpdateTest
             {
                 bool single = first == 0 && last == Data.Length - 1;
                 lock (urls) urls.Add(url + (single ? "#whole" : "#part"));
-                if (url == "https://ghfast.top/" + Url) output.Write(new byte[Data.Length], 0, (int)(last - first + 1));
+                if (url == "https://gh.monlor.com/" + Url) output.Write(new byte[Data.Length], 0, (int)(last - first + 1));
                 else if (!single || url != Url) throw new IOException();
                 else Serve(url, first, last, output, stop);
             });
-            Assert(urls.Distinct().SequenceEqual(new[] { "https://ghfast.top/" + Url, "https://gh-proxy.com/" + Url, "https://gh.monlor.com/" + Url, "https://ghproxy.net/" + Url, Url }
+            Assert(urls.Distinct().SequenceEqual(new[] { "https://gh.monlor.com/" + Url, "https://gh-proxy.com/" + Url, "https://ghproxy.net/" + Url, "https://ghfast.top/" + Url, Url }
                 .SelectMany(url => new[] { url + "#part", url + "#whole" })));
             Assert(File.ReadAllBytes(path).SequenceEqual(Data));
 
@@ -191,10 +191,10 @@ internal static class ProgramUpdateTest
                 Serve(url, first, last, output, stop);
             });
             Assert(urls.Distinct().SequenceEqual(new[] { Api + "releases/tags/v1.2.3#proxy", Api + "releases/tags/v1.2.3",
-                "https://ghfast.top/" + Url + "#proxy", "https://ghfast.top/" + Url,
-                "https://gh-proxy.com/" + Url + "#proxy", "https://gh-proxy.com/" + Url,
                 "https://gh.monlor.com/" + Url + "#proxy", "https://gh.monlor.com/" + Url,
-                "https://ghproxy.net/" + Url + "#proxy", "https://ghproxy.net/" + Url, Url + "#proxy" }));
+                "https://gh-proxy.com/" + Url + "#proxy", "https://gh-proxy.com/" + Url,
+                "https://ghproxy.net/" + Url + "#proxy", "https://ghproxy.net/" + Url,
+                "https://ghfast.top/" + Url + "#proxy", "https://ghfast.top/" + Url, Url + "#proxy" }));
             using (var cancelled = new ManualResetEventSlim())
             {
                 asset.Download(path, false, fail, (url, first, last, output, bypass, stop) => {

@@ -217,7 +217,7 @@ export function installHeroAssist(runtime) {
   const timer = window.setInterval(() => {
     if (renderFrame == null && !window.document?.hidden) refresh();
     else safe('武将辅助', syncProxy, clear);
-  }, 150);
+  }, 400);
   runtime.cleanup(() => {
     window.clearInterval(timer);
     if (renderFrame != null) window.cancelAnimationFrame?.(renderFrame);

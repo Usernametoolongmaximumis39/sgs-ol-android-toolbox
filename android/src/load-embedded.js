@@ -83,5 +83,16 @@ import { publicUserCode } from '../../shared/shared/public-sync-account.js';
     }
     window.__sgsol4399FinishLoad = load;
     setTimeout(load, 0);
-    setInterval(load, 300);
+    // Account switches still need a native check, but a ready session does not
+    // need to walk the scene graph and cross the JS bridge three times a second.
+    let delay = 300, timer;
+    const arm = () => {
+        if (timer) clearInterval(timer);
+        timer = setInterval(() => {
+            load();
+            const next = window[key] === 'ready' ? 1200 : 300;
+            if (next !== delay) { delay = next; arm(); }
+        }, delay);
+    };
+    arm();
 })();

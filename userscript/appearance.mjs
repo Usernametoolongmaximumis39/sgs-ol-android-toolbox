@@ -347,7 +347,7 @@ export function installAppearance(runtime, game, inLobby) {
     return original.apply(this, args);
   });
 
-  scope.interval(refresh, 300);
+  scope.interval(refresh, 750);
   runtime.cleanup(() => {
     scope.dispose();
     closeLocalWindows();

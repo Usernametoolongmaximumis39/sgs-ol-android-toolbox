@@ -26,10 +26,20 @@ public final class ReleaseFeedRoutesTest {
         String[] urls={raw,"https://api.github.com/repos/"+repo+"/contents/release/"+JS+"?ref=main",
             "https://fastly.jsdelivr.net"+path,"https://cdn.jsdelivr.net"+path,
             "https://ghfast.top/"+raw,"https://gh-proxy.com/"+raw,
-            "https://gcore.jsdelivr.net"+path,"https://testingcf.jsdelivr.net"+path,"https://ghproxy.net/"+raw,"https://gh.monlor.com/"+raw};
+            "https://gcore.jsdelivr.net"+path,"https://testingcf.jsdelivr.net"+path,"https://ghproxy.net/"+raw,"https://gh.monlor.com/"+raw,
+            "https://cdn.jsdmirror.com"+path,"https://jsd.onmicrosoft.cn"+path};
         for(int i=0;i<urls.length;i++)check(ReleaseFeed.address(i,JS).equals(urls[i]),"route "+i);
         for(String bad:new String[]{"../"+JS,JS+"?token=test",JS+"#x",raw,"private.json"})
             reject(()->ReleaseFeed.address(4,bad),"untrusted URL");
+        reject(()->ReleaseFeed.address(12,JS),"custom route stays closed until configured");
+        System.setProperty("sgsol.github.mirror","https://mirror.example/gh/"+repo+"@main/release");
+        try {
+            check(ReleaseFeed.customBase().equals("https://mirror.example/gh/"+repo+"@main/release/"),"custom prefix");
+            check(ReleaseFeed.address(12,JS).equals("https://mirror.example/gh/"+repo+"@main/release/"+JS),"custom address");
+        } finally { System.clearProperty("sgsol.github.mirror"); }
+        System.setProperty("sgsol.github.mirror","http://mirror.example/release/");
+        try { check(ReleaseFeed.customBase()==null,"custom mirror must be HTTPS"); }
+        finally { System.clearProperty("sgsol.github.mirror"); }
         Map<String,String> env=new HashMap<>();
         env.put("HTTPS_PROXY","localhost:8080");
         env.put("ALL_PROXY","socks5h://localhost:9000");
@@ -42,6 +52,7 @@ public final class ReleaseFeedRoutesTest {
         check(ReleaseFeed.environmentProxy(URI.create(raw),env).type()==Proxy.Type.HTTP,"lowercase proxy");
     }
     private static void release() throws Exception {
+        ReleaseFeed.resetPreferredRoute();
         List<String> seen=Collections.synchronizedList(new ArrayList<>());
         ReleaseFeed.Source good=(r,n,max)->{
             seen.add(r+"/"+n);
@@ -82,14 +93,15 @@ public final class ReleaseFeedRoutesTest {
         }
 
         seen.clear();
+        ReleaseFeed.resetPreferredRoute();
         ReleaseFeed.latest(null,null,(r,n,max)->{
             byte[] bytes=good.get(r,n,max);
             if(!META.equals(n) && r!=0)throw new IOException("offline");
             return bytes;
         });
-        check(seen.equals(Arrays.asList("1/"+META,"2/"+JS,"5/"+JS,"1/"+JS,"9/"+JS,"8/"+JS,"6/"+JS,"4/"+JS,"3/"+JS,"7/"+JS,"0/"+JS,
-            "2/"+SIG,"5/"+SIG,"1/"+SIG,"9/"+SIG,"8/"+SIG,"6/"+SIG,"4/"+SIG,"3/"+SIG,"7/"+SIG,"0/"+SIG)),"complete independent Raw fallback");
-        for(int i=6;i<=9;i++){
+        check(seen.equals(Arrays.asList("1/"+META,"2/"+JS,"10/"+JS,"5/"+JS,"11/"+JS,"1/"+JS,"9/"+JS,"8/"+JS,"6/"+JS,"4/"+JS,"3/"+JS,"7/"+JS,"0/"+JS,
+            "2/"+SIG,"10/"+SIG,"5/"+SIG,"11/"+SIG,"1/"+SIG,"9/"+SIG,"8/"+SIG,"6/"+SIG,"4/"+SIG,"3/"+SIG,"7/"+SIG,"0/"+SIG)),"complete independent Raw fallback");
+        for(int i=6;i<=11;i++){
             final int only=i;
             check(ReleaseFeed.latest(null,null,(r,n,max)->{
                 if(r!=only)throw new IOException("blocked");
@@ -97,6 +109,7 @@ public final class ReleaseFeedRoutesTest {
             }).payload.sha.equals(saved.payload.sha),"single mirror "+i);
         }
         seen.clear();
+        ReleaseFeed.resetPreferredRoute();
         ReleaseFeed.latest(null,null,(r,n,max)->{
             byte[] bytes=good.get(r,n,max);
             if((r==2 && n.equals(JS)) || (r==2 && n.equals(SIG))){
@@ -104,7 +117,7 @@ public final class ReleaseFeedRoutesTest {
             }
             return bytes;
         });
-        check(seen.contains("5/"+JS) && seen.get(seen.size()-1).equals("5/"+SIG),"bad hash and bad signature must rotate");
+        check(seen.contains("10/"+JS) && seen.get(seen.size()-1).equals("10/"+SIG),"bad hash and bad signature must rotate");
         seen.clear();
         ReleaseFeed.latest(null,null,(r,n,max)->{
             byte[] bytes=good.get(r,n,max);
@@ -137,6 +150,7 @@ public final class ReleaseFeedRoutesTest {
         }).payload.sha.equals(saved.payload.sha) && System.nanoTime()-start<3000000000L,
             "both official metadata sockets may stall without starving nodes");
         seen.clear();
+        ReleaseFeed.resetPreferredRoute();
         ReleaseFeed.Release mirrored=ReleaseFeed.latest(saved.payload,saved,(r,n,max)->{
             if(r<2)throw new IOException("offline");
             return good.get(r,n,max);
@@ -155,10 +169,11 @@ public final class ReleaseFeedRoutesTest {
             return files.get(n);
         }),"broken official metadata must not permit an unverified hint");
         seen.clear();
+        ReleaseFeed.resetPreferredRoute();
         reject(()->ReleaseFeed.latest(null,null,(r,n,max)->{
             seen.add(r+"/"+n); throw new IOException("not available");
         }),"total failure");
-        check(seen.equals(Arrays.asList("1/"+META,"5/"+META,"0/"+META,"2/"+META,"9/"+META,"8/"+META,"6/"+META,"4/"+META,"3/"+META,"7/"+META,"0/"+META)),
+        check(seen.equals(Arrays.asList("1/"+META,"5/"+META,"0/"+META,"2/"+META,"10/"+META,"11/"+META,"9/"+META,"8/"+META,"6/"+META,"4/"+META,"3/"+META,"7/"+META,"0/"+META)),
             "every manifest, original last");
         reject(()->ReleaseFeed.latest(null,null,(r,n,max)->{
             if(r<2)throw new IOException("offline");
@@ -183,6 +198,22 @@ public final class ReleaseFeedRoutesTest {
         byte[] disk=saved.envelope.clone();
         disk[disk.length-1]^=1;
         reject(()->ReleaseFeed.verify(disk),"tampered local cache");
+
+        ReleaseFeed.resetPreferredRoute();
+        ReleaseFeed.preferRoute(9);
+        seen.clear();
+        ReleaseFeed.latest(null,null,good);
+        check(seen.contains("1/"+META) && seen.contains("9/"+JS) && seen.get(seen.size()-1).equals("9/"+SIG),
+            "remembered file route is tried first");
+        ReleaseFeed.resetPreferredRoute();
+
+        ReleaseFeed.Source originDown=(r,n,max)->{
+            if(r<2)throw new IOException("origin blocked");
+            return files.get(n);
+        };
+        check(ReleaseFeed.fetch(null,null,true,originDown).payload.sha.equals(saved.payload.sha),
+            "signed mirrors can finish a first install when GitHub origin is blocked");
+        ReleaseFeed.resetPreferredRoute();
     }
 
     private enum Mode {NORMAL, IGNORED, WRONG_RANGE, DAMAGED, OVERSIZE, REDIRECT, ENCODED}

@@ -31,7 +31,8 @@ internal sealed class ProgramUpdate
     private static readonly string[] Mirrors = {
         Proxy + RawRoot, "https://fastly.jsdelivr.net" + CdnPath, Relay + RawRoot, Monlor + RawRoot,
         "https://gcore.jsdelivr.net" + CdnPath, Fast + RawRoot,
-        "https://cdn.jsdelivr.net" + CdnPath, "https://testingcf.jsdelivr.net" + CdnPath
+        "https://cdn.jsdelivr.net" + CdnPath, "https://testingcf.jsdelivr.net" + CdnPath,
+        "https://cdn.jsdmirror.com" + CdnPath, "https://jsd.onmicrosoft.cn" + CdnPath
     };
     // Same publisher as ReleaseFeed.UPDATE_SPKI. Sign a distinct message type.
     private const string Publisher = "qAGO0x6fMdtt0UOf1DhmlnvhMqsZHpnLqjY3qcDlogzY/9J+Pi6xdvatCZZPlD7y4q0FGAmDB2iQazrNwrtC1tAzwMXvGzoyEQGPP/Wzs1wwhJAUHU2O+WFYQK6yxqz5uCh6nWz6uOfL+NB4ypCIcXVGzAEm4CSisuKTbHWrVJAnwXywFDftCUuS5Fv9eLXcjVlOrGxpAxTh0aQ5E0tJMon5Jk+G7fLN3cCpAxiQ8iqcxgr6Ib/xuRENgCY9/qhu+ZOXgRTG+JvuOjq3S88Lo2vfDwf6ngA3XGIa3cEtcfGTYEtE3SvmiU2QrwNBPw68ApxI22eRhSRgpNf7hKHFAw==";
@@ -491,10 +492,10 @@ internal sealed class ProgramUpdate
         var urls = new List<string>();
         string api = AssetEndpoint(direct, read);
         if (api != null) urls.Add(api);
-        urls.Add(Fast + assetUrl);
-        urls.Add(Proxy + assetUrl);
         urls.Add(Monlor + assetUrl);
+        urls.Add(Proxy + assetUrl);
         urls.Add(Relay + assetUrl);
+        urls.Add(Fast + assetUrl);
         urls.Add(assetUrl);
         var jobs = new List<Func<CancellationToken, bool>>();
         var gate = new object();

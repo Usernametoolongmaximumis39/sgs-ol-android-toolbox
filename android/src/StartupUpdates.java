@@ -225,7 +225,13 @@ public final class StartupUpdates implements Application.ActivityLifecycleCallba
                     UI.post(() -> present(early,origin+" v"+early.version+"，正在检查 GitHub"));
                 } catch (IOException unavailable) { Log.w(TAG,"本地脚本尚未就绪，正在尝试联网",unavailable); }
             }
-            if (usable==null) UI.post(() -> requireUpdate("正在从 GitHub 验证脚本…"));
+            if (usable==null) UI.post(() -> requireUpdate("正在从 GitHub 或加速线路验证脚本…"));
+            try {
+                android.content.SharedPreferences prefs=app.getSharedPreferences("sgsol-toolbox-4399", android.content.Context.MODE_PRIVATE);
+                ReleaseFeed.preferRoute(prefs.getInt("githubRoute",-1));
+                String mirror=prefs.getString("githubMirror","");
+                if (mirror!=null && !mirror.isEmpty()) System.setProperty("sgsol.github.mirror", mirror);
+            } catch (RuntimeException ignored) { /* Preferences are optional. Downloads still try every built-in route. */ }
             // A fresh, signed embedded release may satisfy the manifest fast path. An expired/unverified
             // first install without a previous online release must fetch and verify the complete envelope.
             ReleaseFeed.Release online=ReleaseFeed.latest(floor,base,managedNetwork(),base==null);
@@ -239,11 +245,15 @@ public final class StartupUpdates implements Application.ActivityLifecycleCallba
             }
             ReleaseFeed.Release chosen=withManual(online,manual);
             usable=prepare(dir,chosen);
+            try {
+                app.getSharedPreferences("sgsol-toolbox-4399", android.content.Context.MODE_PRIVATE)
+                    .edit().putInt("githubRoute", ReleaseFeed.preferredRoute()).apply();
+            } catch (RuntimeException ignored) { /* The next launch can probe again. */ }
             message="已验证脚本 v"+online.payload.version+"（"+online.via+"）";
             if (chosen!=online) message+="，使用已签名的手动更新 v"+chosen.payload.version;
         } catch (Exception error) {
             message=usable!=null ? "GitHub 检查失败，继续使用已验证的 v"+usable.version
-                : "工具箱核验未通过。"+(error.getMessage()==null?"请检查网络":error.getMessage());
+                : "工具箱核验未通过。"+(error.getMessage()==null?"请检查网络后点立即重试":error.getMessage());
         }
         final Active result=usable;
         final String description=message;
