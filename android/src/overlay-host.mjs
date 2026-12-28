@@ -145,6 +145,10 @@ export function mountOverlayHost(window, settings, services, ball, updater, call
         case 'appearance': if (appearances.has(key) && appearance?.open(key)) send({ type: 'close' }); break;
         case 'restoreAppearance': appearance?.restore(); break;
         case 'dynamic': appearance?.toggleDynamic(); break;
+        case 'crossOpen': void appearance?.cross?.open(key, value).then(publish); break;
+        case 'crossSearch': void appearance?.cross?.search(key).then(publish); break;
+        case 'crossChoose': void appearance?.cross?.choose(key).then(publish); break;
+        case 'crossClose': appearance?.cross?.close(); break;
         case 'battleContribution': services.matches?.openContribution?.(); break;
         case 'battleLookup': services.matches?.openContributionLookup?.(); break;
         case 'chooseUpdate': updater.choose(message => { updateStatus = message; publish(); }); break;

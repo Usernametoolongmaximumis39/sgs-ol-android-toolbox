@@ -214,18 +214,101 @@ export function mountAppearance(window, document, element, container, appearance
     picker('secondary', '副将皮肤', 'secondary', 'secondarySkin', '有副将时可用'),
   ];
   for (const { button } of buttons) actions.append(button);
+  const overseas = element('div', 'appearance-grid');
+  const overseasButtons = [
+    ['yjcm', '一将成名皮肤', 'primarySkin'],
+    ['mobile', '移动版皮肤', 'secondarySkin'],
+  ].map(([source, label, iconName]) => {
+    const button = element('button', 'appearance-tile');
+    const note = element('small', 'tile-detail', '牌局选将后可用');
+    const text = element('span', 'tile-text');
+    text.append(element('span', '', label), note);
+    button.type = 'button';
+    button.append(createIcon(document, iconName), text);
+    button.addEventListener('click', () => { void openOverseas(source); });
+    overseas.append(button);
+    return { button, note };
+  });
   const restore = picker('restore', '恢复游戏外观', 'hasChoices', 'restore', '当前没有本地外观', 'appearance-restore');
   buttons.push(restore);
   const status = element('p', 'native-status');
   status.setAttribute('role', 'status');
+  const catalogue = element('section', 'cross-picker');
+  catalogue.hidden = true;
+  const pickerTitle = element('h2', 'section-heading');
+  const slotRow = element('div', 'segments');
+  const search = element('input', 'cross-search');
+  search.type = 'search';
+  search.placeholder = '搜索武将或皮肤';
+  search.setAttribute('aria-label', '搜索外服皮肤');
+  const pickerStatus = element('p', 'native-status');
+  const list = element('div', 'cross-list');
+  const pickerActions = element('div', 'cross-actions');
+  const closePicker = element('button', 'action-tile', '关闭目录');
+  closePicker.type = 'button';
+  pickerActions.append(closePicker);
+  catalogue.append(pickerTitle, slotRow, search, pickerStatus, list, pickerActions);
   const { button: dynamic, detail: dynamicNote } = createTileSwitch(element, 'unlockDynamic', '解锁动态皮肤', {
     enabled: () => appearance.snapshot().unlockDynamic,
     set: () => { appearance.toggleDynamic(); render(); },
   });
   dynamic.title = '让有原生动态资源的武将皮肤在本机播放动态';
   dynamicNote.textContent = '登录游戏后可用';
-  section.append(element('h2', 'section-heading', '本地外观，仅自己可见'), actions, dynamic, grade, status, restore.button);
+  section.append(element('h2', 'section-heading', '本地外观，仅自己可见'), actions,
+    element('h2', 'section-heading', '外服皮肤，仅自己可见'), overseas, catalogue, dynamic, grade, status, restore.button);
   container.append(section);
+
+  let overseasSource = 'yjcm', overseasSlot = 'primary';
+  async function openOverseas(source, slot = overseasSlot) {
+    if (!appearance.cross) return;
+    overseasSource = source;
+    overseasSlot = slot;
+    catalogue.hidden = false;
+    pickerTitle.textContent = source === 'mobile' ? '移动版皮肤' : '一将成名皮肤';
+    pickerStatus.textContent = '正在读取目录…';
+    list.replaceChildren();
+    const state = await appearance.cross.open(source, slot);
+    search.value = state.query || '';
+    renderPicker(state);
+  }
+  let pickerKey = '';
+  function renderPicker(state = appearance.cross?.snapshot().picker) {
+    if (!state) { catalogue.hidden = true; pickerKey = ''; return; }
+    const key = JSON.stringify([state.source, state.slot, state.query, state.loading, state.error, state.rows.map(row => row.source + ':' + row.id)]);
+    if (key === pickerKey && !catalogue.hidden) return;
+    pickerKey = key;
+    catalogue.hidden = false;
+    pickerStatus.textContent = state.error || (state.loading ? '正在读取目录…' : `共 ${state.rows.length} 款`);
+    pickerStatus.hidden = !pickerStatus.textContent;
+    slotRow.replaceChildren();
+    for (const [slot, label, enabled] of [
+      ['primary', appearance.snapshot().overseas?.primaryName || '主将', appearance.snapshot().primary],
+      ['secondary', appearance.snapshot().overseas?.secondaryName || '副将', appearance.snapshot().secondary],
+    ]) {
+      const button = element('button', '', label);
+      button.type = 'button';
+      button.disabled = !enabled;
+      button.setAttribute('aria-pressed', String(overseasSlot === slot));
+      button.addEventListener('click', () => { void openOverseas(overseasSource, slot); });
+      slotRow.append(button);
+    }
+    list.replaceChildren();
+    for (const entry of state.rows) {
+      const button = element('button', 'cross-row');
+      button.type = 'button';
+      button.append(element('span', 'cross-name', entry.name), element('small', 'tile-detail', entry.general));
+      button.addEventListener('click', async () => {
+        pickerStatus.textContent = '正在应用皮肤…';
+        const ok = await appearance.cross.choose(entry);
+        if (ok) { catalogue.hidden = true; closePanel(); }
+        else renderPicker(appearance.cross.snapshot().picker);
+        render();
+      });
+      list.append(button);
+    }
+  }
+  search.addEventListener('change', () => { void appearance.cross.search(search.value).then(renderPicker); });
+  closePicker.addEventListener('click', () => { appearance.cross.close(); catalogue.hidden = true; });
 
   function render() {
     if (!isVisible()) return;
@@ -234,12 +317,17 @@ export function mountAppearance(window, document, element, container, appearance
       button.disabled = !state[flag];
       note.hidden = !!state[flag];
     }
+    for (const { button, note } of overseasButtons) {
+      button.disabled = !state.primary;
+      note.hidden = !!state.primary;
+    }
     dynamic.disabled = !state.dynamicReady;
     dynamicNote.hidden = !!state.dynamicReady;
     dynamic.setAttribute('aria-checked', String(state.unlockDynamic === true));
     const message = state.status || '';
     if (status.textContent !== message) status.textContent = message;
     status.hidden = !message;
+    renderPicker(state.overseas?.picker);
   }
   section.addEventListener('focusin', render);
   let timer;

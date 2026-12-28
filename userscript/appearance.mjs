@@ -4,6 +4,7 @@ import { ResourceScope } from '@toolbox/src/core/resources.js';
 import { findNativeListenerOwner } from '@toolbox/src/shared/native-manager.js';
 import { resolveSkinManager } from '@toolbox/src/plugins/skins/runtime.js';
 import { installAppearanceRenderer } from './appearance-render.mjs';
+import { installCrossSkins } from './cross-skins.mjs';
 
 const positiveId = value => Number.isSafeInteger(value) && value > 0;
 const nativeId = value => Number.isSafeInteger(value) && value >= 0;
@@ -67,6 +68,11 @@ export function installAppearance(runtime, game, inLobby) {
       if (saved?.skins && typeof saved.skins === 'object') {
         choices.skins = Object.fromEntries(Object.entries(saved.skins).filter(([key, value]) => positiveId(Number(key))
           && nativeId(value?.id) && typeof value.dynamic === 'boolean' && positiveId(value.form)));
+      }
+      if (saved?.crossSkins && typeof saved.crossSkins === 'object') {
+        choices.crossSkins = Object.fromEntries(Object.entries(saved.crossSkins).filter(([key, value]) => positiveId(Number(key))
+          && (value?.source === 'yjcm' || value?.source === 'mobile') && positiveId(value?.id)
+          && typeof value.name === 'string' && typeof value.general === 'string'));
       }
       choices.unlockDynamic = saved?.unlockDynamic !== false;
       session = id ? { id, choices } : null;
@@ -320,7 +326,10 @@ export function installAppearance(runtime, game, inLobby) {
         const form = positiveId(item.CurDynamicState) && item.CurDynamicState <= (row.skinBaseVo.FormCount ?? Infinity)
           ? item.CurDynamicState : 1;
         const dynamic = Boolean(row.skinBaseVo.SeatAnimateUrl);
-        if (!save({ skins: { ...current().skins, [general]: { id, dynamic, form } } }, '已在本机使用武将皮肤')) return;
+        const crossSkins = { ...current().crossSkins };
+        delete crossSkins[general];
+        if (!save({ skins: { ...current().skins, [general]: { id, dynamic, form } },
+          crossSkins: Object.keys(crossSkins).length ? crossSkins : undefined }, '已在本机使用武将皮肤')) return;
         // Keep draft confirmation on the native close path without equipping a server skin.
         clearNativeSkinChoice(this);
         this.Close();
@@ -331,10 +340,13 @@ export function installAppearance(runtime, game, inLobby) {
   runtime.patch(skin, 'itemClick', original => function (item, ...args) {
     const picker = skinWindows.get(this);
     if (item?.HasSkin === true && canPickSkin(picker) && this.skinVolist?.includes(item.skinShowData)
-      && current().skins?.[picker.general]) {
+      && (current().skins?.[picker.general] || current().crossSkins?.[picker.general])) {
       const skins = { ...current().skins };
+      const crossSkins = { ...current().crossSkins };
       delete skins[picker.general];
-      save({ skins: Object.keys(skins).length ? skins : undefined });
+      delete crossSkins[picker.general];
+      save({ skins: Object.keys(skins).length ? skins : undefined,
+        crossSkins: Object.keys(crossSkins).length ? crossSkins : undefined });
     }
     return original.call(this, item, ...args);
   });
@@ -347,7 +359,8 @@ export function installAppearance(runtime, game, inLobby) {
     return original.apply(this, args);
   });
 
-  scope.interval(refresh, 300);
+  const cross = installCrossSkins(runtime, game, current, save);
+  scope.interval(() => { refresh(); cross.refresh(); }, 300);
   runtime.cleanup(() => {
     scope.dispose();
     closeLocalWindows();
@@ -358,6 +371,7 @@ export function installAppearance(runtime, game, inLobby) {
     snapshot() {
       const seat = selfSeat();
       const choices = current();
+      const overseas = cross.snapshot();
       return {
         wardrobe: !!choices && inLobby(),
         background: !!choices && (inLobby() || battleWallpaper()),
@@ -365,11 +379,13 @@ export function installAppearance(runtime, game, inLobby) {
         unlockDynamic: choices?.unlockDynamic === true,
         primary: !!seat?.General && positiveId(seat.GeneralId),
         secondary: !!seat?.General2 && positiveId(seat.General2Id),
-        hasChoices: !!choices && (choices.unlockDynamic === true || ['background', 'bubble', 'face', 'back', 'skins']
+        hasChoices: !!choices && (choices.unlockDynamic === true || ['background', 'bubble', 'face', 'back', 'skins', 'crossSkins']
           .some(key => choices[key] !== undefined)),
-        status,
+        status: overseas.status || status,
+        overseas,
       };
     },
+    cross,
     open(section) {
       try {
         refresh();
@@ -412,7 +428,8 @@ export function installAppearance(runtime, game, inLobby) {
       save({ unlockDynamic }, unlockDynamic ? '已开启本地动态皮肤解锁' : '已关闭本地动态皮肤解锁');
     },
     restore() {
-      save({ background: undefined, bubble: undefined, face: undefined, back: undefined, skins: undefined, unlockDynamic: false }, '已恢复游戏外观');
+      save({ background: undefined, bubble: undefined, face: undefined, back: undefined, skins: undefined,
+        crossSkins: undefined, unlockDynamic: false }, '已恢复游戏外观');
     },
   };
 }
