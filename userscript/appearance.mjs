@@ -5,6 +5,7 @@ import { findNativeListenerOwner } from '@toolbox/src/shared/native-manager.js';
 import { resolveSkinManager } from '@toolbox/src/plugins/skins/runtime.js';
 import { installAppearanceRenderer } from './appearance-render.mjs';
 import { installCrossSkins } from './cross-skins.mjs';
+import { installDynamicSkinTest } from './dynamic-skin.mjs';
 
 const positiveId = value => Number.isSafeInteger(value) && value > 0;
 const nativeId = value => Number.isSafeInteger(value) && value >= 0;
@@ -360,7 +361,8 @@ export function installAppearance(runtime, game, inLobby) {
   });
 
   const cross = installCrossSkins(runtime, game, current, save);
-  scope.interval(() => { refresh(); cross.refresh(); }, 300);
+  const dynamicSkin = installDynamicSkinTest(runtime);
+  scope.interval(() => { refresh(); cross.refresh(); dynamicSkin.refresh(); }, 300);
   runtime.cleanup(() => {
     scope.dispose();
     closeLocalWindows();
@@ -383,6 +385,7 @@ export function installAppearance(runtime, game, inLobby) {
           .some(key => choices[key] !== undefined)),
         status: overseas.status || status,
         overseas,
+        dynamicSkin: dynamicSkin.snapshot(),
       };
     },
     cross,
